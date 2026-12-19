@@ -1,10 +1,10 @@
 # Project Status
 
-Last updated: 2026-07-05
+Last updated: 2026-12-20
 
 ## Snapshot
 
-- Project stage: active development (`0.0.0.9006`)
+- Project stage: active development (`0.0.0.9007`)
 - Repository visibility: public on GitHub since 2026-06-04
 - Package scope: OD mobility bias correction methods + Stage 2 validation toolkit + Stage 3 bias residual diagnostics + distributional bias diagnostics
 - API direction: public adjustment functions start with `adjust_`, validation
@@ -154,6 +154,10 @@ Last updated: 2026-07-05
   `bias_formula` inputs. The package combines them internally for the current
   reduced-form fit, while metadata records the conceptual true-flow and
   observation-bias components separately.
+- In `target_scale = "mpd_counterfactual"` mode, the zero-bias counterfactual
+  removes the fitted bias terms rather than zeroing the variables they use, in
+  both the split and combined formula interfaces, so bias interactions with
+  mobility variables and transformed bias terms keep the mobility part intact.
 - Enhancement issue #18 records the genuinely latent two-level Bayesian model,
   where `F_true_ij` is estimated explicitly rather than recovered only through
   a zero-bias counterfactual prediction. The current branch includes a first

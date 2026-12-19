@@ -1,3 +1,22 @@
+# debiasR 0.0.0.9007
+
+### Bayesian adjustment
+
+- Fixed the `target_scale = "mpd_counterfactual"` prediction in
+  `adjust_multilevel_bayes()` so it removes the fitted bias terms instead of
+  setting every variable they use to zero. Previously
+  `bias_formula = ~ bias_e_origin + bias_e_origin:log_distance` also set
+  `log_distance` to zero in the mobility part of the model, and transformed
+  bias terms such as `poly(bias_e_origin, 2)` or `log(bias_e_origin)` were
+  evaluated at zero rather than removed, in both the split
+  `mobility_formula` + `bias_formula` interface and the combined `formula`
+  interface.
+- In this mode, a `bias_formula` term that is also in `mobility_formula`, an
+  `offset()` term in `bias_formula`, and an `offset()` term in `formula` that
+  uses `bias_e_origin` are now errors instead of silently wrong adjusted flows.
+  With `backend = "brms"`, bias terms that setting their variable to zero
+  cannot remove are an error; precompute them as columns.
+
 # debiasR 0.0.0.9006
 
 ### Repository governance

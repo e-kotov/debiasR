@@ -474,6 +474,22 @@ test_that("split bias formula counterfactual removes bias terms, not their varia
     ),
     "also in `mobility_formula`"
   )
+  expect_equal(
+    fit_toy(
+      mobility_formula = ~ offset(log_distance),
+      bias_formula = ~ bias_e_origin + bias_e_origin:log_distance
+    ),
+    fit_toy(
+      formula = flow ~ offset(log_distance) + bias_e_origin + bias_e_origin:log_distance
+    )
+  )
+  expect_error(
+    fit_toy(
+      mobility_formula = ~ log_distance,
+      bias_formula = ~ offset(rep(log(2), 9)) + poly(bias_e_origin, 2)
+    ),
+    "`offset\\(\\)` terms in `bias_formula`"
+  )
 })
 
 test_that("combined formula counterfactual removes bias terms, not their variables", {
@@ -521,14 +537,29 @@ test_that("combined formula counterfactual removes bias terms, not their variabl
       formula = flow ~ log_distance + offset(bias_e_origin) +
         poly(bias_e_origin, 2)
     ),
-    "offset.*bias variables"
+    "`offset\\(\\)` terms in `formula` that use `bias_e_origin`"
   )
   expect_error(
     fit_toy(
       mobility_formula = ~ log_distance,
       bias_formula = ~ offset(log(bias_e_origin)) + bias_e_origin
     ),
-    "offset.*bias variables"
+    "`offset\\(\\)` terms in `bias_formula`"
+  )
+
+  # Zeroing `bias_e_origin` removes a term that has it as an untransformed factor, so such
+  # formulas keep the variable-zeroing route that every backend, including brms, supports.
+  combined_term_keys <- function(formula) {
+    debiasR:::.resolve_multilevel_bias_term_keys(
+      debiasR:::.resolve_multilevel_user_formula(formula = formula)
+    )
+  }
+  expect_null(combined_term_keys(
+    flow ~ log_distance + bias_e_origin + bias_e_origin:log1p(log_distance)
+  ))
+  expect_equal(
+    combined_term_keys(flow ~ log_distance + bias_e_origin:log(bias_e_origin)),
+    "bias_e_origin:log(bias_e_origin)"
   )
 })
 
