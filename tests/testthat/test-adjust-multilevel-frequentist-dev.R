@@ -441,6 +441,41 @@ test_that("split bias formula validates zero-bias counterfactual variables", {
   )
 })
 
+test_that("split bias formula counterfactual removes bias terms, not their variables", {
+  toy <- make_multilevel_scenario_toy()
+  fit_toy <- function(...) {
+    adjust_multilevel_bayes(
+      mpd_od_df = toy$mpd_od,
+      coverage_df = toy$coverage,
+      covariates_df = toy$covariates,
+      distance_df = toy$distance,
+      model_engine = "frequentist",
+      scenario = "s1",
+      random_intercept = "none",
+      ...
+    )$flow_adj
+  }
+
+  expect_equal(
+    fit_toy(
+      mobility_formula = ~ log_distance,
+      bias_formula = ~ bias_e_origin + bias_e_origin:log_distance
+    ),
+    fit_toy(formula = flow ~ log_distance + bias_e_origin + bias_e_origin:log_distance)
+  )
+  expect_equal(
+    fit_toy(mobility_formula = ~ log_distance, bias_formula = ~ I(1 - coverage_rate_o)),
+    fit_toy(mobility_formula = ~ log_distance, bias_formula = ~ bias_e_origin)
+  )
+  expect_error(
+    fit_toy(
+      mobility_formula = ~ rural_pct_o + log_distance,
+      bias_formula = ~ bias_e_origin + rural_pct_o
+    ),
+    "also in `mobility_formula`"
+  )
+})
+
 test_that("split formula works when no area covariates are required", {
   data(simulated_mpd.od)
   data(simulated_coverage)

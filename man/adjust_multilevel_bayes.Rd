@@ -122,8 +122,12 @@ Supply together with \code{bias_formula}; do not combine with
 \item{bias_formula}{Optional one-sided formula for the conceptual MPD
 observation-bias component, for example \code{~ bias_e_origin}. Supply
 together with \code{mobility_formula}. Fixed-effect variables in this
-formula must be numeric, integer, or logical because the adjusted
-counterfactual sets them to zero.}
+formula must be numeric, integer, or logical. The adjusted counterfactual
+sets the fixed-effect terms of this formula to zero, not the variables
+they use: \code{~ bias_e_origin + bias_e_origin:log_distance} removes
+both terms and keeps the \code{log_distance} term of
+\code{mobility_formula}. A term that is also in \code{mobility_formula}
+is an error.}
 
 \item{model_family}{Count family: \code{"poisson"}, \code{"negbin"},
 \code{"zip"}, or \code{"zinb"}.}
@@ -254,7 +258,7 @@ MPD observation-bias predictors.
 
 In \code{target_scale = "mpd_counterfactual"} mode, the adjusted flow is
 computed from a formula-aware fixed-effect counterfactual prediction with
-the numeric variables in \code{bias_formula} set to zero, then summarizes
+the fixed-effect terms of \code{bias_formula} set to zero, then summarizes
 draw-level adjusted flows by mean or median.
 
 In \code{target_scale = "true_flow"} mode, coverage is treated as an
