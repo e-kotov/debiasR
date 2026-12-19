@@ -476,6 +476,62 @@ test_that("split bias formula counterfactual removes bias terms, not their varia
   )
 })
 
+test_that("combined formula counterfactual removes bias terms, not their variables", {
+  toy <- make_multilevel_scenario_toy()
+  fit_toy <- function(...) {
+    adjust_multilevel_bayes(
+      mpd_od_df = toy$mpd_od,
+      coverage_df = toy$coverage,
+      covariates_df = toy$covariates,
+      distance_df = toy$distance,
+      model_engine = "frequentist",
+      scenario = "s1",
+      random_intercept = "none",
+      ...
+    )$flow_adj
+  }
+
+  expect_equal(
+    fit_toy(formula = flow ~ log_distance + poly(bias_e_origin, 2)),
+    fit_toy(
+      mobility_formula = ~ log_distance,
+      bias_formula = ~ poly(bias_e_origin, 2)
+    )
+  )
+  expect_equal(
+    fit_toy(formula = flow ~ log_distance + log(bias_e_origin)),
+    fit_toy(
+      mobility_formula = ~ log_distance,
+      bias_formula = ~ log(bias_e_origin)
+    )
+  )
+  expect_equal(
+    fit_toy(
+      formula = flow ~ log_distance + bias_e_origin +
+        bias_e_origin:log_distance + poly(bias_e_origin, 2)
+    ),
+    fit_toy(
+      mobility_formula = ~ log_distance,
+      bias_formula = ~ bias_e_origin + bias_e_origin:log_distance +
+        poly(bias_e_origin, 2)
+    )
+  )
+  expect_error(
+    fit_toy(
+      formula = flow ~ log_distance + offset(bias_e_origin) +
+        poly(bias_e_origin, 2)
+    ),
+    "offset.*bias variables"
+  )
+  expect_error(
+    fit_toy(
+      mobility_formula = ~ log_distance,
+      bias_formula = ~ offset(log(bias_e_origin)) + bias_e_origin
+    ),
+    "offset.*bias variables"
+  )
+})
+
 test_that("split formula works when no area covariates are required", {
   data(simulated_mpd.od)
   data(simulated_coverage)

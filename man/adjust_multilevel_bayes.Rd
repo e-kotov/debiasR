@@ -109,7 +109,12 @@ not supplied; formula random-effect terms such as \code{(1 | origin)} or
 response should usually be \code{flow}. The formula can include any
 prepared covariate columns, \code{log_distance}, \code{bias_e_origin},
 scenario columns such as \code{mpd_source} and \code{mpd_time}, and
-random-effect terms supported by the chosen engine.}
+random-effect terms supported by the chosen engine. In
+\code{target_scale = "mpd_counterfactual"} mode, only the literal name
+\code{bias_e_origin} is recognised as the observation-bias variable: the
+fixed-effect terms that use it are set to zero term-wise, including
+transformed terms such as \code{poly(bias_e_origin, 2)}. Use
+\code{mobility_formula} + \code{bias_formula} for other bias variables.}
 
 \item{custom_formula}{Deprecated alias for \code{formula}.}
 
@@ -127,7 +132,8 @@ sets the fixed-effect terms of this formula to zero, not the variables
 they use: \code{~ bias_e_origin + bias_e_origin:log_distance} removes
 both terms and keeps the \code{log_distance} term of
 \code{mobility_formula}. A term that is also in \code{mobility_formula}
-is an error.}
+is an error. \code{offset()} terms that use a bias variable are an error
+in \code{target_scale = "mpd_counterfactual"} mode.}
 
 \item{model_family}{Count family: \code{"poisson"}, \code{"negbin"},
 \code{"zip"}, or \code{"zinb"}.}
@@ -258,7 +264,9 @@ MPD observation-bias predictors.
 
 In \code{target_scale = "mpd_counterfactual"} mode, the adjusted flow is
 computed from a formula-aware fixed-effect counterfactual prediction with
-the fixed-effect terms of \code{bias_formula} set to zero, then summarizes
+the fixed-effect bias terms set to zero: the terms of \code{bias_formula}
+when using \code{mobility_formula} + \code{bias_formula}, or the terms of
+\code{formula} that use \code{bias_e_origin} otherwise. It then summarizes
 draw-level adjusted flows by mean or median.
 
 In \code{target_scale = "true_flow"} mode, coverage is treated as an

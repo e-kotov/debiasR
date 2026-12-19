@@ -1,5 +1,42 @@
 source(testthat::test_path("helper-multilevel-scenarios.R"))
 
+test_that("rstanarm combined formula removes bias terms, not their variables", {
+  skip_if_not_installed("rstanarm")
+
+  toy <- make_multilevel_scenario_toy()
+
+  fit_toy <- function(...) {
+    suppressWarnings(
+      adjust_multilevel_bayes(
+        mpd_od_df = toy$mpd_od,
+        coverage_df = toy$coverage,
+        covariates_df = toy$covariates,
+        distance_df = toy$distance,
+        model_engine = "bayesian",
+        model_family = "poisson",
+        backend = "rstanarm",
+        scenario = "s1",
+        random_intercept = "none",
+        target_scale = "mpd_counterfactual",
+        iter = 30,
+        chains = 1,
+        seed = 806,
+        refresh = 0,
+        ...
+      )
+    )
+  }
+
+  res_combined <- fit_toy(formula = flow ~ log_distance + poly(bias_e_origin, 2))
+  res_split <- fit_toy(
+    mobility_formula = ~ log_distance,
+    bias_formula = ~ poly(bias_e_origin, 2)
+  )
+
+  expect_equal(as.numeric(res_combined$flow_adj), as.numeric(res_split$flow_adj))
+  expect_true(all(is.finite(res_combined$flow_adj)))
+})
+
 test_that("rstanarm Bayesian split bias formula removes bias terms, not their variables", {
   skip_if_not_installed("rstanarm")
 

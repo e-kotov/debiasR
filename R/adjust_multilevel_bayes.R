@@ -12,7 +12,9 @@
 #'
 #' In \code{target_scale = "mpd_counterfactual"} mode, the adjusted flow is
 #' computed from a formula-aware fixed-effect counterfactual prediction with
-#' the fixed-effect terms of \code{bias_formula} set to zero, then summarizes
+#' the fixed-effect bias terms set to zero: the terms of \code{bias_formula}
+#' when using \code{mobility_formula} + \code{bias_formula}, or the terms of
+#' \code{formula} that use \code{bias_e_origin} otherwise. It then summarizes
 #' draw-level adjusted flows by mean or median.
 #'
 #' In \code{target_scale = "true_flow"} mode, coverage is treated as an
@@ -75,7 +77,12 @@
 #'   response should usually be \code{flow}. The formula can include any
 #'   prepared covariate columns, \code{log_distance}, \code{bias_e_origin},
 #'   scenario columns such as \code{mpd_source} and \code{mpd_time}, and
-#'   random-effect terms supported by the chosen engine.
+#'   random-effect terms supported by the chosen engine. In
+#'   \code{target_scale = "mpd_counterfactual"} mode, only the literal name
+#'   \code{bias_e_origin} is recognised as the observation-bias variable: the
+#'   fixed-effect terms that use it are set to zero term-wise, including
+#'   transformed terms such as \code{poly(bias_e_origin, 2)}. Use
+#'   \code{mobility_formula} + \code{bias_formula} for other bias variables.
 #' @param custom_formula Deprecated alias for \code{formula}.
 #' @param mobility_formula Optional one-sided formula for the conceptual
 #'   true-flow component, for example
@@ -90,7 +97,8 @@
 #'   they use: \code{~ bias_e_origin + bias_e_origin:log_distance} removes
 #'   both terms and keeps the \code{log_distance} term of
 #'   \code{mobility_formula}. A term that is also in \code{mobility_formula}
-#'   is an error.
+#'   is an error. \code{offset()} terms that use a bias variable are an error
+#'   in \code{target_scale = "mpd_counterfactual"} mode.
 #' @param model_family Count family: \code{"poisson"}, \code{"negbin"},
 #'   \code{"zip"}, or \code{"zinb"}.
 #' @param model_engine Fitting engine. \code{"bayesian"} uses the Bayesian
@@ -475,8 +483,10 @@ adjust_multilevel_bayes <- function(mpd_od_df,
     bias_term_keys <- .resolve_multilevel_bias_term_keys(fit_formula_info)
     if (!is.null(bias_term_keys) && backend == "brms") {
       stop(
-        "`backend = 'brms'` supports only plain variables in `bias_formula` that ",
-        "`mobility_formula` does not use. Precompute the bias term as a column."
+        "`backend = 'brms'` supports only bias terms that are removed by setting their ",
+        "variable to zero: plain variables in `bias_formula` that `mobility_formula` ",
+        "does not use, or plain `bias_e_origin` terms in `formula`. Precompute the ",
+        "transformed bias term as a column."
       )
     }
   }
@@ -2197,8 +2207,22 @@ adjust_multilevel_bayes <- function(mpd_od_df,
 # `.multilevel_bias_term_linpred()` has to take out of the linear predictor.
 .resolve_multilevel_bias_term_keys <- function(formula_info) {
   if (!identical(formula_info$interface, "split")) {
+    if (identical(formula_info$interface, "combined") &&
+        length(formula_info$bias_variables) > 0L) {
+      return(.resolve_combined_bias_term_keys(formula_info))
+    }
     return(NULL)
   }
+  .guard_multilevel_bias_offsets(
+    .one_sided_fixed_formula(formula_info$bias_formula),
+    formula_info$bias_variables,
+    where = "`bias_formula`"
+  )
+  .guard_multilevel_bias_offsets(
+    .one_sided_fixed_formula(formula_info$mobility_formula),
+    formula_info$bias_variables,
+    where = "`mobility_formula`"
+  )
   bias_keys <- .formula_term_keys(
     stats::terms(.one_sided_fixed_formula(formula_info$bias_formula))
   )
@@ -2218,6 +2242,65 @@ adjust_multilevel_bayes <- function(mpd_od_df,
     return(NULL)
   }
   bias_keys
+}
+
+# Combined interface: the bias terms are the terms of `formula` that use a recognized bias
+# variable. NULL when setting the bias variable to zero removes exactly those terms (every
+# such term is a product of plain variables); otherwise the keys of all bias terms, which
+# `.multilevel_bias_term_linpred()` has to take out of the linear predictor.
+.resolve_combined_bias_term_keys <- function(formula_info) {
+  rhs <- .one_sided_fixed_formula(formula_info$formula)
+  .guard_multilevel_bias_offsets(
+    rhs,
+    formula_info$bias_variables,
+    where = "`formula`"
+  )
+  fterms <- stats::terms(rhs)
+  factors <- attr(fterms, "factors")
+  if (length(factors) == 0L) {
+    return(NULL)
+  }
+  exprs <- rownames(factors)
+  expr_vars <- lapply(exprs, function(e) all.vars(str2expression(e)))
+  expr_plain <- vapply(
+    exprs, function(e) is.name(str2expression(e)[[1]]),
+    logical(1)
+  )
+  uses_bias <- apply(factors > 0, 2L, function(used) {
+    any(vapply(which(used), function(i) {
+      any(expr_vars[[i]] %in% formula_info$bias_variables)
+    }, logical(1)))
+  })
+  if (!any(uses_bias)) {
+    return(NULL)
+  }
+  if (all(apply(factors > 0, 2L, function(used) all(expr_plain[used]))[uses_bias])) {
+    return(NULL)
+  }
+  .formula_term_keys(fterms)[uses_bias]
+}
+
+# `offset()` terms are invisible to the counterfactual: they have no column in the terms
+# `factors` attribute, so neither variable zeroing nor term subtraction can remove their
+# contribution, and zeroing a bias variable silently changes an offset that uses it.
+# Refuse them for `target_scale = "mpd_counterfactual"`.
+.guard_multilevel_bias_offsets <- function(formula, bias_variables, where) {
+  fterms <- stats::terms(formula)
+  offset_idx <- attr(fterms, "offset")
+  if (length(offset_idx) == 0L || length(bias_variables) == 0L) {
+    return(invisible(NULL))
+  }
+  vars <- attr(fterms, "variables")
+  for (i in offset_idx) {
+    if (any(all.vars(vars[[i + 1L]]) %in% bias_variables)) {
+      stop(
+        "`offset()` terms that use bias variables are not supported for ",
+        "`target_scale = 'mpd_counterfactual'` (in ", where, "). Model the bias ",
+        "effect as an ordinary fixed effect instead."
+      )
+    }
+  }
+  invisible(NULL)
 }
 
 # Fixed-effect contribution of the `bias_formula` terms to the linear predictor: one row
