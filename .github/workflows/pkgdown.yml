@@ -88,6 +88,8 @@ jobs:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
+    outputs:
+      page_url: ${{ steps.deployment.outputs.page_url }}
 
     steps:
       - name: Deploy to GitHub Pages
@@ -103,10 +105,18 @@ jobs:
     steps:
       - name: Check deployed commit marker
         shell: bash
+        env:
+          PAGE_URL: ${{ needs.deploy.outputs.page_url }}
         run: |
           set -euo pipefail
 
-          base_url="https://de-bias.github.io/debiasR"
+          # Verify the URL this repository actually deployed to (forks and
+          # custom domains differ from the upstream github.io address).
+          if [ -z "${PAGE_URL}" ]; then
+            echo "::error title=No Pages URL::The deploy job did not report a page_url."
+            exit 1
+          fi
+          base_url="${PAGE_URL%/}"
           marker_url="${base_url}/pkgdown-build-sha.txt?cache-bust=${GITHUB_SHA}"
           home_url="${base_url}/?cache-bust=${GITHUB_SHA}"
 
@@ -168,6 +178,11 @@ jobs:
             ].join("\n");
 
             const {owner, repo} = context.repo;
+            const {data: repoInfo} = await github.rest.repos.get({owner, repo});
+            if (!repoInfo.has_issues) {
+              core.warning(`Issues are disabled in ${owner}/${repo}; not opening a deployment failure issue. See ${runUrl}.`);
+              return;
+            }
             const {data: issues} = await github.rest.issues.listForRepo({
               owner,
               repo,
