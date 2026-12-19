@@ -1,6 +1,6 @@
 # Task Board
 
-Last updated: 2026-06-13
+Last updated: 2026-07-05
 
 This board turns the current roadmap into a short execution plan. Estimated effort is in rough person-hours.
 
@@ -8,21 +8,25 @@ The staged track below is intended to be implemented one stage per chat window. 
 
 ## Now
 
-1. Harden latent two-level Bayesian enhancement - `1-2 days`
-- Enhancement issue #18 now has a design note and an experimental custom Stan
+1. Confirm optional Bayesian CI workflow - `1-2h`
+- Enhancement issue #18 now has a design note and an approved advanced custom Stan
   backend for `observation_model = "latent_two_level"` in
   `adjust_multilevel_bayes()`.
 - The backend creates `latent_flow_id` states, estimates source-invariant OD or
   OD-time true-flow intensities, and models MPD source/time rows as
   coverage-scaled noisy observations of those latent states.
-- The branch now exposes latent prior and sampler controls, records richer
-  sampler diagnostics, and splits optional Bayesian validation into standard
-  `rstanarm-smoke`, full `rstanarm`, and latent-Stan scopes.
-- The optional runner now includes a `latent-stress` scope for larger S3
-  repeated-source and S4 source-time complete-grid synthetic fixtures. Remaining
-  work is to run and record the hosted/manual stress lane, then add prior
-  sensitivity notes before promoting the latent backend beyond experimental
-  status.
+- The branch exposes latent prior and sampler controls, records richer sampler
+  diagnostics, uses identified sum-to-zero latent/source/time contrasts, and
+  splits optional Bayesian validation into standard `rstanarm-smoke`, full
+  `rstanarm`, and latent-Stan scopes.
+- Local tests and real-data empirical validation now support approving
+  `latent_two_level` for observed-row repeated-source S3/S4 workflows. The
+  remaining workflow check is the hosted/manual GitHub Actions latent lane.
+- Local source/time flow data for empirical S1-S4 validation are now available
+  outside the repository at `/Volumes/DEBIAS/data/outputs/flows`. The first
+  route is the HTW branch, using `mapp1`, `mapp2`, and Census benchmark files
+  at LAD/LTLA and MSOA support. Do not commit the raw flow files or bulky
+  rendered outputs into `debiasR`.
 
 2. Validate optional Bayesian CI workflow - `1-2h`
 - Fast core GitHub Actions validation passed on merged PR #11.
@@ -33,12 +37,91 @@ The staged track below is intended to be implemented one stage per chat window. 
   the frequentist engine remains available for fast testing and experimentation.
 - The default LAD empirical route now has selected-area distance support through
   `debiasRdata::lad_centroids`.
+- The default `coverage_offset` Bayesian model variant is now empirically approved for
+  observed-flow LAD S1-S4 workflows; `latent_two_level` is approved as an
+  advanced observed-row S3/S4 repeated-source model variant with real-data and
+  diagnostic guardrails.
 
 ## Recently Completed
 
+1. Promote validation-vignette workflows into package API - `complete`
+- Completed on 2026-07-05.
+- Recorded the public function naming rule: adjustment functions start with
+  `adjust_`, validation functions start with `validate_`, and measurement
+  functions start with `measure_`.
+- Promoted reusable v07 validation workflows into exported
+  `validate_flow_*()` helpers when they operate on ordinary adjusted-flow
+  outputs and benchmark tables, return tidy validation objects, and are useful
+  outside the article: prepared adjusted outputs, method-wise overall metrics,
+  residual diagnostics, distributional diagnostics, residual-structure
+  diagnostics, and origin/destination margins.
+- Kept vignette-local helpers out of the package when they are specific to the
+  article render, such as loading optional cached files, selecting display
+  labels, formatting tables, assembling review-only diagnostics, or managing
+  external data availability.
+- Renamed the exported validation visual prototypes from the older
+  `plot_validation_*()` / `plot_validate_flow_*()` names to
+  `validate_flow_plot_*()` so validation vignette functions consistently start
+  with `validate_`.
+
+1. Switch v07 validation to full LAD support and add reproducible LISA maps - `complete`
+- Completed on 2026-07-02.
+- The validation vignette now fits live deterministic validation examples on
+  the full overlapping `debiasRdata` LAD support rather than a 25-area subset.
+  The current example has 313 LADs and 97,969 OD rows.
+- Level 5 now uses deterministic nearest-neighbour LAD centroid links for
+  Local Moran/LISA diagnostics and renders `validate_flow_plot_lisa_map()` when a
+  cached public ONS 2021 LAD BFC boundary download or user-supplied LAD `sf`
+  boundary file is available. Boundary polygons outside the validation support
+  are retained in the same grey as not-significant areas, Scottish background
+  polygons are omitted, and the vignette does not rely on the private
+  `/Volumes/DEBIAS` boundary mount.
+- Full-LAD Bayesian fitting remains outside the live v07 render because of
+  runtime and is documented in the advanced Bayesian vignette.
+
+1. Approve latent two-level Bayesian repeated-source implementation - `complete`
+- Completed on 2026-06-25.
+- The empirical latent approval route used real HTW MPD source/time files under
+  `/Volumes/DEBIAS/data/outputs/flows`, real Census benchmark files, and real
+  `debiasRdata::lad_centroids` OD distances. Synthetic distance fallback,
+  complete-grid MPD zero-fill rows, and zero-filled benchmark rows are rejected
+  for approval evidence.
+- Exploratory prior sensitivity fitted S3 and S4 repeated-source LAD subsets
+  with default, tighter, and wider latent priors. Confirmatory default-prior
+  fits used `iter = 1000`, `chains = 4`, and `latent_max_treedepth = 15`.
+- Result: S3 and S4 confirmatory latent fits completed with no failures, no
+  divergences, no treedepth hits, E-BFMI above 0.91, max R-hat about 1.023, and
+  minimum effective sample size about 190.
+- Decision: approve `observation_model = "latent_two_level"` as an advanced
+  Bayesian alternative for observed-row repeated-source S3/S4 workflows. It is
+  not the default model variant; users should still start with
+  `coverage_offset` unless they need a latent source-invariant true-flow state.
+
+1. Approve default coverage-offset Bayesian empirical implementation - `complete`
+- Completed on 2026-06-25.
+- The full real LAD S4 validation route fitted both fixed and origin
+  random-intercept `observation_model = "coverage_offset"` Bayesian models with
+  real `debiasRdata::lad_centroids` distances, 309 LADs, 74,874 MPD rows,
+  64,162 validation pairs, `iter = 1000`, and `chains = 4`.
+- Result: both Bayesian models completed with no failures, max R-hat about
+  1.01, minimum effective sample size 485, and no R-hat, ESS, or
+  non-convergence warnings.
+- Decision: approve the default `coverage_offset` implementation as a viable
+  empirical alternative for observed-flow LAD S1-S4 workflows, especially when
+  benchmark OD flows are unavailable for fitting or reserved for validation.
+- Scope: this approval covers the default `coverage_offset` model variant. The
+  separate latent repeated-source approval is recorded above.
+- Documentation updated to frame Bayesian validation as external validation
+  against benchmark-assisted methods rather than a pure in-sample MAE contest.
+  Raking, selection-rate and coefficient methods can use benchmark margins or
+  OD targets during fitting, while the Bayesian coverage-offset model variant
+  does not need benchmark OD flows and can reserve them for validation; similar
+  benchmark performance is therefore meaningful even when Bayesian does not win
+  every metric.
+
 1. Add validation visual prototype functions - `complete`
 - Completed on 2026-06-13.
-- Added exported prototype `plot_validation_*()` functions for overall metric
+- Added exported prototype `validate_flow_plot_*()` functions for overall metric
   matrices, residual violin plots, pairwise flow scatterplots,
   standard-deviation and quantile residual outlier stacked bars,
   distributional allocation heatmaps, pairwise divergence matrices, and
@@ -51,6 +134,10 @@ The staged track below is intended to be implemented one stage per chat window. 
   `notes/project-management/VALIDATION_VISUAL_PROTOTYPES.qmd` using
   deterministic simulated package data so the chart designs can be iterated
   before promotion into the public validation vignette.
+- Decision recorded on 2026-06-19: the `validate_flow_plot_*()` functions will be
+  incorporated into the existing validation vignette. There will not be a
+  separate validation-visualisation vignette; the visual prototype notebook and
+  rendered notes are internal design/review material.
 
 1. Add Local Moran/LISA residual diagnostics - `complete`
 - Completed on 2026-06-13.
@@ -86,6 +173,16 @@ The staged track below is intended to be implemented one stage per chat window. 
 - The vignette keeps the S1 Bayesian example precomputed so routine renders do
   not rerun MCMC, and it points readers to the advanced Bayesian adjustment
   vignette for deeper S2-S4, reduced-form and latent-backend details.
+- Follow-up on 2026-06-25: the main adjustment vignette now avoids describing
+  all Bayesian variants as a generic two-level model. It scopes the MPD
+  observation equation and true-flow prediction equation to the
+  coverage-offset model variant only, keeps the coefficient-regression
+  distinction in a Quarto callout, and leaves the advanced Bayesian vignette to
+  explain `coverage_offset`, `reduced_form`, and `latent_two_level` separately.
+- Follow-up on 2026-07-01: the all-method comparison is now backed by exported
+  package API through `adjust_all_methods()` rather than a vignette-only helper,
+  and user-facing vignette examples no longer display `debiasR::` prefixes once
+  `library(debiasR)` has been loaded.
 
 1. Post-public repository hygiene pass - `complete`
 - Completed on 2026-06-12.
@@ -108,17 +205,17 @@ The staged track below is intended to be implemented one stage per chat window. 
 - `validate_flow_distribution()` now supports raw-versus-benchmark,
   adjusted-versus-benchmark, and raw-versus-adjusted comparisons through the
   same origin-conditioned KL/JSD contract.
-- `adjust_multilevel_bayes()` now exposes the experimental
+- `adjust_multilevel_bayes()` then exposed the experimental
   `observation_model = "latent_two_level"` option for repeated source/time
   structures while preserving the frequentist engine for shared S1-S4 data
   contract testing.
 - This opened the path for issue #18. The follow-up `0.0.0.9002` work adds the
-  first custom Stan latent backend; empirical and diagnostic hardening remains
-  in Now.
+  first custom Stan latent backend; later 2026-06-25 work approves the
+  repeated-source S3/S4 route with real-data and diagnostic guardrails.
 - Vignettes and project notes were updated to explain the new package-level
   functions and the latent backend status. The main adjustment vignette now
   teaches the default coverage-offset Bayesian implementation, while the
-  advanced Bayesian adjustment vignette carries the experimental latent backend,
+  advanced Bayesian adjustment vignette carries the latent backend,
   reduced-form compatibility, S1-S4 source/time, and diagnostics material.
 
 1. Make repository public on GitHub - `complete`
@@ -161,14 +258,55 @@ The staged track below is intended to be implemented one stage per chat window. 
 
 ## Later
 
-1. Harden the Bayesian path further - `1-2 days`
+1. Move v06 adjustment examples to full LAD after collaborator revision - `2-4h`
+- Project decision recorded on 2026-07-02: public empirical vignette outputs
+  should use the full LAD complete-grid OD matrix, including
+  `vignettes/v06-adjusting-biases.qmd`.
+- Do not edit v06 while the collaborator's revision is in progress.
+- After that revision lands, update the v06 data setup from the 25-LAD teaching
+  subset to the full LAD matrix, update
+  `scripts/precompute_v06_bayesian_example.R`, regenerate the
+  `inst/extdata/v06-bayesian-s1-*` files, and preview the v06 pkgdown article.
+- Keep v07/v09 as the current full-LAD reference for validation and Bayesian
+  empirical outputs until the v06 update is complete.
+
+2. Generate and store expanded complete-grid Bayesian validation outputs for v07 - `complete`
+- Completed on 2026-07-02 for the full LAD complete-grid OD matrix.
+- v07 now stores and reports six true-flow-scale `coverage_offset`
+  specifications: the original four coverage-offset specifications plus
+  origin-destination coverage and destination-coverage sensitivity variants.
+- v07 also stores one full-LAD `reduced_form` specification and reports it as an
+  MPD-scale sensitivity check, not as part of the true-flow ranking.
+- The selection file records the display rules: full LAD row support,
+  acceptable R-hat/ESS, true-flow target scale for the main comparison, and
+  separate reporting for reduced-form sensitivity rows.
+- v09 diagnostics were regenerated from the corrected v07 metadata.
+
+3. Run full observed-row S3 latent validation output for v07 - `manual long run`
+- A dedicated script now prepares valid repeated-source LAD/LTLA inputs from
+  `/Volumes/DEBIAS/data/outputs/flows/htw`:
+  `scripts/precompute_v07_validation_latent_two_level.R`.
+- The script uses Mapp1 month plus Mapp2 month source rows and the Census
+  LTLA OD benchmark. It keeps Welsh LAD/LTLA codes with the `^[EW][0-9]+$`
+  area-code rule and fits `observation_model = "latent_two_level"` on observed
+  repeated-source rows, not on the S1 complete grid.
+- A 50-OD-state smoke run passed and wrote the expected temporary output files.
+  The full S3 run has 31,544 source rows and 15,772 latent OD states; a
+  confirmatory `iter = 1000`, `chains = 4` run was started locally but stopped
+  after it remained active for more than 20 minutes. Treat the full latent
+  output as a separate manual runtime job before adding latent rows to v07.
+
+4. Harden the Bayesian path further - `1-2 days`
 - Validate complete-grid Bayesian prediction on real `debiasRdata` OD inputs.
-- Use the LAD route as the default empirical path; add MSOA distance assets only
-  if MSOA-specific empirical Bayesian examples are needed.
-- Record feasible empirical grid sizes and runtime expectations.
+- Keep the LAD coverage-offset model variant as the approved default empirical
+  path;
+  add MSOA distance assets only if MSOA-specific empirical Bayesian examples are
+  needed.
+- Record feasible empirical grid sizes and runtime expectations for MSOA and
+  latent-backend workflows.
 - Keep the Bayesian tests in a clear optional CI lane if the scope expands.
 
-2. Prepare a release-ready maintenance pass - `1-2 days`
+5. Prepare a release-ready maintenance pass - `1-2 days`
 - Re-run the full package check after the CI and migration work settle.
 - Review examples and vignettes for remaining dependency friction.
 - Decide whether a tagged pre-release makes sense after stabilization.
@@ -212,8 +350,8 @@ Tasks:
 - Implemented residual-versus-user-selected-covariate Pearson correlation and optional scatter plot.
 - Decision: covariates are passed as a plain area-level data frame plus explicit area and covariate column names.
 - Maintainer review decision: treat `validate_flow_residual_structure()` as stable public API immediately.
-- Maintainer review decision: keep optional diagnostic plots inside the helper for now because they are dependency-light and useful for review; split plotting into separate helpers later only if the plotting surface grows. The current visual prototype now begins that split with package-level `plot_validation_*()` functions.
-- Updated visual-prototype decision: expose LISA cluster mapping separately through `plot_validation_lisa_map()`, requiring users to provide `sf` boundaries rather than bundling or inferring geometries.
+- Maintainer review decision: keep optional diagnostic plots inside the helper for now because they are dependency-light and useful for review; split plotting into separate helpers later only if the plotting surface grows. The current visual prototype now begins that split with package-level `validate_flow_plot_*()` functions.
+- Updated visual-prototype decision: expose LISA cluster mapping separately through `validate_flow_plot_lisa_map()`, requiring users to provide `sf` boundaries rather than bundling or inferring geometries.
 
 5. Add distributional allocation diagnostics.
 - Implemented destination-share distributions by origin for benchmark and adjusted flows.
@@ -332,7 +470,7 @@ mobile-phone-derived input scenarios.
 
 Estimated effort: `3-5 days`
 
-Status: `in progress; Bayesian S1-S4 transfer implemented, LAD teaching examples remain`
+Status: `in progress; Bayesian S1-S4 transfer implemented, empirical HTW validation and LAD teaching examples remain`
 
 Scenario plan:
 
@@ -380,7 +518,11 @@ Software-development tasks:
 3. Test against MSOA-like and empirical inputs.
 - Use synthetic MSOA-like data for internal software tests and runtime checks
   because it is the stricter shape for grid size and repeated observations.
-  Keep real `debiasRdata` empirical tests as a separate runtime gate.
+- Use `/Volumes/DEBIAS/data/outputs/flows/htw` for the empirical S1-S4
+  validation track. Start with LAD/LTLA support for quicker manual runs, then
+  repeat stable specifications at MSOA support.
+- Treat the migration/Twitter files under `mig` as secondary until the
+  code/label harmonisation and geography support have been audited.
 - Add focused tests for scenario detection, required columns, output metadata,
   and compatibility with existing Bayesian prediction scopes.
 - Implementation update: the fast tier includes deterministic MSOA-like S1-S4
@@ -388,14 +530,21 @@ Software-development tasks:
   complete-grid prediction. Optional Bayesian tests cover repeated S2-S4
   source/time fitting with the rstanarm backend when installed, and the
   `latent-stress` scope covers synthetic S3/S4 `stan_latent` stress fixtures.
+- Next empirical step: build a local schema audit/normalisation notebook or
+  script that maps the HTW files to `origin`, `destination`, `flow`,
+  `mpd_source`, `mpd_time`, benchmark flow, geography, and coverage/covariate
+  fields without copying raw data into the repository.
 
 Vignette and teaching-material tasks:
 
 1. Design LAD-scale examples.
 - Use LAD data for user-facing vignettes because it is easier to render,
   explain, and teach.
-- Keep examples small enough for optional Bayesian dependencies and vignette
-  rendering constraints.
+- Use the full LAD complete-grid OD matrix for empirical vignette outputs. When
+  Bayesian runtime is too heavy for live rendering, regenerate package output
+  files outside the vignette render rather than reducing the LAD support.
+- Temporary exception: do not update v06 from its current 25-LAD teaching
+  example until the collaborator's v06 revision has landed.
 - Implementation update: the adjustment vignette now uses a Bayesian
   coverage-offset S1 example with one source and one time unit, and describes
   the parameter switches for S2-S4. Full LAD-scale teaching examples for each
@@ -413,6 +562,12 @@ Deliverables:
 - [x] a written multilevel model scenario plan
 - [x] scenario parameters for `adjust_multilevel_bayes()`
 - [x] internal MSOA-like software tests for S1-S4 data contracts
+- [ ] empirical S1-S4 schema audit for `/Volumes/DEBIAS/data/outputs/flows/htw`
+- [ ] local/manual empirical S1-S4 validation notebook or script covering
+  frequentist smoke fits, Bayesian pilots, runtime logging, and validation
+  plots
+- [ ] runtime and diagnostic summary for coverage-offset and latent two-level
+  Bayesian pilots across the available S1-S4 structures
 - [ ] LAD vignette examples for the teachable scenario path
 - [x] a documented decision on when the frequentist development engine is ready to
   transfer into the Bayesian implementation

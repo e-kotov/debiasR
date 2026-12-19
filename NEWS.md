@@ -1,21 +1,101 @@
-# debiasR 0.0.0.9004
+# debiasR 0.0.0.9006
+
+### Repository governance
+
+- Documented the two PR merge routes: the default review route and a
+  Francisco-only maintainer-bypass route for PRs opened by or on behalf of
+  Francisco Rowe when deadlines or reviewer availability require direct merge
+  or squash merge through the PR process.
+- Made the required fast deterministic GitHub Actions workflow path-aware so
+  package-relevant changes still run `scripts/run_fast_tests.R`, while
+  documentation, website-text, and governance-only pull requests pass through
+  an explicit green skip step and leave pkgdown to validate website-facing
+  changes.
+
+### Adjustment workflows
+
+- Simplified the v06 adjustment vignette's method summary table so it focuses
+  on method, benchmark role, rationale, strengths, and limitations, and renamed
+  the adjustment-methods section for clearer scanning.
+- Added `adjust_all_methods()` as an exported convenience function for fitting
+  the main adjustment methods on the same MPD, coverage, benchmark, covariate,
+  and distance inputs. The adjustment vignette now uses this package function
+  instead of a vignette-local helper.
+- Simplified user-facing vignette code by relying on `library(debiasR)` and
+  removing visible `debiasR::` namespace prefixes, while keeping explicit
+  namespaces in hidden helper code where useful.
+
+### Bias-measurement documentation
+
+- Clarified the proportional baseline explanation in the coverage-bias vignette
+  with a two-panel visual showing observed user counts against the
+  constant-coverage baseline and residual departures from that baseline.
 
 ### Validation documentation
 
-- Added prototype `plot_validation_*()` functions for validation metric
+- Reworked the validation vignette around the full real LAD
+  origin-destination support from `debiasRdata`, using live deterministic
+  adjustment examples, row-audit checks, and exported `validate_flow_*()`
+  workflows across the five validation levels. Full-LAD
+  Bayesian fitting remains in the advanced Bayesian vignette rather than the
+  live validation render because routine vignette builds should not refit MCMC.
+- Promoted reusable validation-vignette workflows into exported package API:
+  `validate_flow_prepare_output()`, `validate_flow_prepare_outputs()`,
+  `validate_flow_overall_methods()`, `validate_flow_residual_methods()`,
+  `validate_flow_distribution_methods()`,
+  `validate_flow_residual_structure_methods()`, and
+  `validate_flow_margins()`.
+- Added the full-LAD Bayesian `coverage_offset` validation outputs to the
+  validation vignette's method-inputs, row-audit, and five-level validation
+  reporting. The article now reads these Bayesian rows from the precomputed
+  `inst/extdata/` bundle rather than refitting Bayesian models during render,
+  uses selected `coverage_offset` variants in the validation walkthrough, and
+  keeps `latent_two_level` validation outputs deferred until a full
+  repeated-source result file exists.
+- Expanded the v07 Bayesian validation output set with two additional
+  full-LAD `coverage_offset` coverage-scale sensitivity specifications and one
+  full-LAD `reduced_form` sensitivity specification. The validation vignette
+  keeps the true-flow `coverage_offset` rows in the main comparison and reports
+  `reduced_form` separately because it is an MPD-scale counterfactual.
+- Added a v07 latent two-level validation generation script for observed-row
+  repeated-source LAD/LTLA inputs from the external HTW flow files. A bounded
+  smoke run validates the data preparation and output schema; the full
+  repeated-source confirmatory run remains a long manual job.
+- Streamlined the validation vignette so the level-by-level walkthrough relies
+  on figures and prose instead of large result tables. Displayed tables are
+  limited to the compact validation-measures reference and the method-inputs
+  table, now placed at the end of the article.
+- Restored a compact validation-measures reference table in v07 explaining the
+  main error, correlation, distributional, and residual-structure metrics used
+  by `debiasR`.
+- Removed the separate v07 broader-method-comparison section. Level 1 now
+  focuses on `adjusted_vs_benchmark`, with unadjusted raw MPD represented once
+  as the raw-baseline method row. Level 1 uses a broader selected comparison
+  set, while Levels 2-5 focus on inverse penetration, coefficient adjustment,
+  Bayesian gravity plus education, and unadjusted raw MPD.
+- Replaced the validation vignette summary with a recommendation section that
+  frames method choice around validation sequence, data availability,
+  measurement precision, and time constraints.
+- Added method-sorting controls to validation comparison plots and ensured
+  integrated raw-MPD benchmark comparisons display the unadjusted raw MPD
+  baseline only once, pinned to the bottom or right edge. LISA maps and
+  pairwise distribution heatmap facets now also honour method sorting.
+- Revised validation scatterplots to use 2x2 square-panel facet grids and
+  simpler axis labels that name adjusted, benchmark, or raw flows in people.
+- Added prototype `validate_flow_plot_*()` functions for validation metric
   matrices, residual violin plots, pairwise flow scatterplots,
   standard-deviation and quantile residual-band stacked bars, distributional
   allocation heatmaps, residual-structure diagnostics, and optional LISA cluster
   maps from user-supplied `sf` boundaries. The functions now use the shared
   flow-comparison convention, default to `adjusted_vs_benchmark`, and expose
   `error_measures`, `comparisons`, and `methods` selectors for visual
-  iteration. The longer `plot_validate_flow_*()` names remain available as
-  compatibility aliases.
+  iteration. Older `plot_validation_*()` and `plot_validate_flow_*()` names
+  have been replaced so exported validation functions consistently start with
+  `validate_`.
 - Added a concise metadata description to the validation vignette so article
   listings and previews describe the full validation workflow.
-- Added a new optional flow-visualisation vignette showing how to prepare LAD
-  OD flows and centroids for interactive flow maps using the experimental
-  `mapgl` flow-map branch when available.
+- Kept the optional flow-visualisation vignette source available for later
+  revision, but hid it from the public pkgdown navigation and article index.
 - Added a distinct Level 5 spatial/residual structure diagnostics section to
   the validation vignette, demonstrating `validate_flow_residual_structure()`
   with residual-versus-benchmark-flow correlation, optional Moran's I, and
@@ -28,6 +108,13 @@
   remains focused on origin-conditioned destination-share distributions, while
   spatial/residual structure diagnostics focus on remaining
   benchmark-minus-adjusted residual patterns.
+- Added a reproducible full-LAD Level 5 LISA map route to the validation
+  vignette. Local Moran diagnostics use deterministic nearest-neighbour LAD
+  centroid links, while LISA maps render from a cached public ONS 2021 LAD BFC
+  boundary download or from a user-supplied `sf` LAD boundary file instead of
+  relying on a private mounted disk. Boundary polygons outside the validation
+  support are retained in the same grey as not-significant areas rather than
+  dropped, while Scottish background polygons are omitted from the vignette map.
 
 ### Bayesian adjustment documentation
 
@@ -37,11 +124,30 @@
   observation offset, and why `F_true` is a posterior prediction rather than a
   random intercept.
 - Added compact input, option, output-column, and diagnostics guides for the
-  Bayesian adjustment example, while continuing to use precomputed posterior
-  median and mean summaries so routine vignette renders do not rerun MCMC.
-- Added a short S2-S4 repeated source/time callout for the experimental
+  Bayesian adjustment example, including posterior median and mean output
+  summaries.
+- Updated the advanced Bayesian vignette to report real-data evidence using
+  `adjust_multilevel_bayes()` output column names,
+  `attr(result, "result_metadata")` fields, diagnostic fields, and validation
+  summaries.
+- Added a short S2-S4 repeated source/time callout for the approved advanced
   `observation_model = "latent_two_level"` backend and kept the advanced
   Bayesian vignette as the deeper companion reference.
+- Recorded the approval boundary for the Bayesian implementation:
+  `coverage_offset` is the validated default empirical LAD model variant,
+  while `latent_two_level` is approved as an advanced observed-row S3/S4
+  repeated-source model variant after real MPD/Census empirical validation,
+  real centroid distances, prior-sensitivity checks, and confirmatory sampler
+  diagnostics.
+- Clarified that benchmark-trained methods such as raking, selection-rate
+  calibration and coefficient calibration can score well because they use
+  benchmark margins or OD targets during fitting; Bayesian coverage-offset
+  models do not need benchmark OD flows and can reserve them for external
+  validation, so similar benchmark performance is a meaningful result.
+- Hardened the custom `stan_latent` backend with standardized design matrices,
+  source/time-aware latent-unit selection, sum-to-zero latent/source/time
+  contrasts, and real-data validation guards that reject synthetic distance and
+  zero-filled approval evidence.
 
 # debiasR 0.0.0.9003
 
@@ -66,7 +172,7 @@
 
 - Completed a public-repository hygiene pass covering public docs, pkgdown
   exposure, workflow deploy guards, conduct/reporting text, non-code license
-  clarity, local-path cleanup, and tracked development artifacts.
+  clarity, local-path cleanup, and tracked development files.
 - Clarified the validation framework terminology by keeping individual
   origin-destination flow checks as Level 3 and presenting
   `validate_flow_distribution()` as Level 4 distributional allocation
@@ -184,9 +290,8 @@
 - Moved `rstanarm` into the default package imports so the standard Bayesian
   backend is installed with `debiasR`, and simplified the adjustment vignette
   so the Bayesian example runs directly.
-- Added a precomputed Bayesian vignette result artifact and regeneration script
-  so routine vignette renders include posterior median and mean example output
-  without rerunning MCMC.
+- Added a Bayesian vignette result table and regeneration script for posterior
+  median and mean example output.
 - Expanded fast tests with MSOA-like S1-S4 fixtures that exercise the default frequentist formula contract and complete-grid prediction metadata.
 - Updated workshop/testing vignettes to show a Bayesian coverage-offset example, raw/adjusted/benchmark comparison columns, active-user coverage notation, and parameter guidance for S1-S4 repeated source/time structures.
 
