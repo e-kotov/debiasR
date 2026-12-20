@@ -87,11 +87,18 @@
 #'   terms that use it are an error. Use \code{mobility_formula} +
 #'   \code{bias_formula} for other or precomputed bias variables.
 #'   \code{offset()} terms are kept in the adjusted flows and are evaluated
-#'   again on the prediction rows, so a term such as
-#'   \code{offset(scale(x))} is an error; precompute it as a column.
+#'   again on the prediction rows. A term that depends on which rows are
+#'   present, such as \code{offset(scale(x))}, is an error when that changes
+#'   its value for the fitted rows, as with
+#'   \code{prediction_scope = "complete_grid"}; precompute it as a column.
+#'   With \code{target_scale = "true_flow"}, an \code{offset()} term on
+#'   \code{log_observation_probability} is an error, because the true-flow
+#'   prediction sets that column to zero; use
+#'   \code{log(observation_probability)} to keep the term.
 #'   Random-effect terms in a covariance-structure wrapper, such as
 #'   \code{diag(1 + log_distance | origin)}, are an error with the Bayesian
-#'   engines, which would ignore or fail to read the wrapper; write
+#'   engines, which would ignore or fail to read the wrapper; write an
+#'   unstructured covariance as \code{(1 + log_distance | origin)} and
 #'   uncorrelated random effects as \code{(1 + log_distance || origin)}.
 #' @param custom_formula Deprecated alias for \code{formula}.
 #' @param mobility_formula Optional one-sided formula for the conceptual
@@ -448,6 +455,9 @@ adjust_multilevel_bayes <- function(mpd_od_df,
       data = prediction_df,
       coverage_scale = coverage_scale
     )
+    if (target_scale == "true_flow") {
+      .validate_multilevel_true_flow_offsets(fit_formula)
+    }
     fit_formula <- .add_multilevel_offset(
       formula = fit_formula,
       offset_col = "log_observation_probability"
@@ -502,7 +512,7 @@ adjust_multilevel_bayes <- function(mpd_od_df,
     )
     .validate_multilevel_bias_terms_for_counterfactual(prediction_df, zero_bias_variables)
   }
-  .validate_multilevel_offsets(fit_formula, prediction_df)
+  .validate_multilevel_offsets(fit_formula, fit_df, prediction_df)
   if (observation_model == "latent_two_level") {
     .validate_multilevel_bias_terms_for_counterfactual(prediction_df, bias_terms)
   }
@@ -988,6 +998,9 @@ adjust_multilevel_bayes <- function(mpd_od_df,
       data = prediction_df,
       coverage_scale = coverage_scale
     )
+    if (target_scale == "true_flow") {
+      .validate_multilevel_true_flow_offsets(fit_formula)
+    }
     fit_formula <- .add_multilevel_offset(
       formula = fit_formula,
       offset_col = "log_observation_probability"
@@ -1028,7 +1041,7 @@ adjust_multilevel_bayes <- function(mpd_od_df,
     )
     .validate_multilevel_bias_terms_for_counterfactual(prediction_df, zero_bias_variables)
   }
-  .validate_multilevel_offsets(fit_formula, prediction_df)
+  .validate_multilevel_offsets(fit_formula, fit_df, prediction_df)
 
   fit <- .fit_multilevel_frequentist(
     model_family = model_family,
@@ -2356,17 +2369,12 @@ adjust_multilevel_bayes <- function(mpd_od_df,
   )
 }
 
-# TRUE for a random-effect term: `x | g` or `x || g`, on its own, in parentheses, or as the
-# first argument of a covariance-structure wrapper such as lme4's `diag(x | g)` or
-# `cs(x | g, hom = TRUE)`. The fitter keeps such terms out of the fixed-effect design.
+# TRUE for a random-effect term: one with `x | g` or `x || g` anywhere in it, as
+# `.formula_random_effect_calls()` finds them, including inside a covariance-structure
+# wrapper such as lme4's `diag(x | g)`. The fitter keeps such terms out of the fixed-effect
+# design.
 .is_random_effect_term <- function(expr) {
-  while (is.call(expr) && length(expr) >= 2L) {
-    if (identical(expr[[1]], as.name("|")) || identical(expr[[1]], as.name("||"))) {
-      return(TRUE)
-    }
-    expr <- expr[[2]]
-  }
-  FALSE
+  any(c("|", "||") %in% all.names(expr))
 }
 
 # Stops for a random-effect term in a covariance-structure wrapper such as `diag(x | g)`
@@ -2376,14 +2384,15 @@ adjust_multilevel_bayes <- function(mpd_od_df,
   labels <- attr(stats::terms(formula), "term.labels")
   wrapped <- labels[vapply(labels, function(label) {
     expr <- str2lang(label)
-    .is_random_effect_term(expr) && !deparse(expr[[1]])[1] %in% c("|", "||", "(")
+    .is_random_effect_term(expr) && !deparse(expr[[1]])[1] %in% c("|", "||")
   }, logical(1))]
   if (length(wrapped) > 0L && !isTRUE(supported)) {
     stop(
       "Covariance-structure wrappers around random-effect terms are not supported by ",
       "this fitting engine, which would ignore or fail to read them: ",
       paste0("`", wrapped, "`", collapse = ", "),
-      ". Write uncorrelated random effects as `(1 + x || g)`. The wrappers need ",
+      ". Write an unstructured covariance as `(1 + x | g)` and uncorrelated random ",
+      "effects as `(1 + x || g)`. The wrappers need ",
       "`model_engine = 'frequentist'` with lme4 2.0-1 or newer."
     )
   }
@@ -2401,19 +2410,44 @@ adjust_multilevel_bayes <- function(mpd_od_df,
   if (length(offsets) == 0L) NULL else Reduce(`+`, offsets, numeric(nrow(data)))
 }
 
-# Prediction evaluates `offset()` terms again on the prediction rows, so a term whose value
-# for one row depends on the other rows, such as `offset(scale(x))`, would differ from the
-# fitted one. Stops when the first half of the rows gives other values on its own.
-.validate_multilevel_offsets <- function(formula, data) {
-  half <- seq_len(ceiling(nrow(data) / 2))
+# Prediction evaluates `offset()` terms again on the prediction rows. Stops when that gives
+# the fitted rows other values than the fit used, as `offset(scale(x))` does when the
+# prediction rows are not the fitted rows.
+.validate_multilevel_offsets <- function(formula, fit_df, prediction_df) {
+  fit_rows <- if (nrow(fit_df) == nrow(prediction_df)) {
+    seq_len(nrow(prediction_df))
+  } else {
+    which(prediction_df$mpd_observed)
+  }
   if (!isTRUE(all.equal(
-    .multilevel_formula_offset(formula, data)[half],
-    .multilevel_formula_offset(formula, data[half, , drop = FALSE])
+    .multilevel_formula_offset(formula, fit_df),
+    .multilevel_formula_offset(formula, prediction_df)[fit_rows]
   ))) {
     stop(
-      "`offset()` terms must give each row a value that does not depend on the other ",
-      "rows, because prediction evaluates them again on the prediction rows. ",
-      "Precompute terms such as `offset(scale(x))` as a column."
+      "`offset()` terms must give the fitted rows the values they had in the fit when ",
+      "prediction evaluates them again on the prediction rows. Precompute terms that ",
+      "depend on which rows are present, such as `offset(scale(x))`, as a column."
+    )
+  }
+  invisible(TRUE)
+}
+
+# The true-flow prediction sets the coverage offset column to zero, which would also remove
+# a user `offset()` term on that column.
+.validate_multilevel_true_flow_offsets <- function(formula) {
+  fterms <- stats::terms(formula)
+  vars <- attr(fterms, "variables")
+  shared <- vapply(
+    attr(fterms, "offset"),
+    function(i) "log_observation_probability" %in% all.vars(vars[[i + 1L]]),
+    logical(1)
+  )
+  if (any(shared)) {
+    stop(
+      "`offset()` terms must not use `log_observation_probability` with ",
+      "`target_scale = 'true_flow'`. The model adds that column as its coverage offset ",
+      "and sets it to zero for the true-flow prediction, so the term would be removed ",
+      "along with it. Use `log(observation_probability)` to keep the term."
     )
   }
   invisible(TRUE)

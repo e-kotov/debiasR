@@ -634,12 +634,14 @@ test_that("counterfactual sets only bias variables to zero, keeping mobility ter
 
 test_that("counterfactual treats lme4 covariance wrappers as random-effect terms", {
   fixed <- debiasR:::.multilevel_fixed_effect_formula(
-    flow ~ x + diag(1 + x | g) + cs(0 + x | g, hom = TRUE) + (1 | h) + (0 + x || h) + offset(z)
+    flow ~ x + diag(1 + x | g) + cs(0 + x | g, hom = TRUE) + cs(hom = TRUE, 0 + x | k) +
+      (1 | h) + (0 + x || h) + offset(z)
   )
   expect_equal(attr(stats::terms(fixed), "term.labels"), "x")
   expect_equal(all.vars(fixed), c("x", "z"))
 
-  testthat::skip_if_not_installed("lme4", minimum_version = "2.0-1")
+  # lme4 2.0-1 stops on the `cs()` and `ar1()` fits of this toy.
+  testthat::skip_if_not_installed("lme4", minimum_version = "2.1-0")
   toy <- make_multilevel_scenario_toy(sources = c("src1", "src2"), periods = c("t1", "t2"))
   fit <- function(...) {
     suppressWarnings(adjust_multilevel_bayes(
@@ -664,19 +666,23 @@ test_that("counterfactual treats lme4 covariance wrappers as random-effect terms
     )
   }
 
-  for (random in c(
-    "diag(1 + log_distance | origin)",
-    "diag(1 + log_distance | origin, hom = TRUE)",
-    "diag(1 + bias_e_origin | destination)",
-    "cs(1 + bias_e_origin | destination)",
-    "us(1 + bias_e_origin | destination)",
-    "ar1(0 + mpd_time | origin)"
-  )) {
+  # The number of covariance parameters shows that lme4 fitted the requested structure: an
+  # unstructured covariance of two terms has three.
+  covariance_parameters <- c(
+    "diag(1 + log_distance | origin)" = 2,
+    "diag(1 + log_distance | origin, hom = TRUE)" = 1,
+    "diag(1 + bias_e_origin | destination)" = 2,
+    "cs(1 + bias_e_origin | destination)" = 3,
+    "us(1 + bias_e_origin | destination)" = 3,
+    "ar1(0 + mpd_time | origin)" = 2
+  )
+  for (random in names(covariance_parameters)) {
     res <- fit(
       mobility_formula = stats::reformulate(c("log_distance", random)),
       bias_formula = ~ bias_e_origin + bias_e_origin:log_distance
     )
     expect_mobility_flow(res, c("bias_e_origin", "log_distance:bias_e_origin"))
+    expect_length(lme4::getME(attr(res, "model"), "par"), covariance_parameters[[random]])
   }
   res <- fit(
     mobility_formula = ~ log_distance,
@@ -713,12 +719,18 @@ test_that("counterfactual treats lme4 covariance wrappers as random-effect terms
 
 test_that("formulas the fitting engine would not honour are errors before fitting", {
   toy <- make_multilevel_scenario_toy(sources = c("src1", "src2"), periods = c("t1", "t2"))
-  fit <- function(...) {
+  # One unobserved pair, so a complete grid predicts a row that is not in the fit.
+  grid_toy <- toy
+  grid_toy$mpd_od$mpd_observed[3] <- FALSE
+  grid_toy$mpd_od$mpd_zero_filled[3] <- TRUE
+  grid_toy$mpd_od$mpd_row_status[3] <- "zero_filled"
+  grid_toy$mpd_od$flow[3] <- 0L
+  fit <- function(..., toy_data = toy) {
     suppressWarnings(adjust_multilevel_bayes(
-      mpd_od_df = toy$mpd_od,
-      coverage_df = toy$coverage,
-      covariates_df = toy$covariates,
-      distance_df = toy$distance,
+      mpd_od_df = toy_data$mpd_od,
+      coverage_df = toy_data$coverage,
+      covariates_df = toy_data$covariates,
+      distance_df = toy_data$distance,
       random_intercept = "none",
       ...
     ))
@@ -737,36 +749,80 @@ test_that("formulas the fitting engine would not honour are errors before fittin
       wrapper
     )
   }
-  expect_error(
-    debiasR:::.validate_multilevel_covariance_wrappers(
-      flow ~ x + cs(1 + x | g, hom = TRUE),
-      supported = FALSE
-    ),
-    wrapper
-  )
+  for (wrapped in list(
+    flow ~ x + cs(1 + x | g, hom = TRUE),
+    flow ~ x + cs(hom = TRUE, 1 + x | g),
+    flow ~ x + us(1 + x | g)
+  )) {
+    expect_error(
+      debiasR:::.validate_multilevel_covariance_wrappers(wrapped, supported = FALSE),
+      wrapper
+    )
+  }
   expect_true(debiasR:::.validate_multilevel_covariance_wrappers(
     flow ~ x + (1 | g) + (0 + x || g) + offset(z),
     supported = FALSE
   ))
 
-  # Prediction evaluates offsets again on the prediction rows.
-  rowwise <- "does not depend on the other"
+  # Prediction evaluates offsets again on the prediction rows, where an offset centred on
+  # the rows present no longer has its fitted values.
   for (engine in c("frequentist", "bayesian")) {
-    expect_error(
-      fit(
-        model_engine = engine,
-        mobility_formula = ~ offset(scale(log_distance)),
-        bias_formula = ~ bias_e_origin
-      ),
-      rowwise
-    )
+    for (mobility_formula in list(
+      ~ offset(scale(log_distance)),
+      ~ offset(log_distance - mean(log_distance))
+    )) {
+      expect_error(
+        fit(
+          toy_data = grid_toy,
+          model_engine = engine,
+          prediction_scope = "complete_grid",
+          mobility_formula = mobility_formula,
+          bias_formula = ~ bias_e_origin
+        ),
+        "the values they had in the fit"
+      )
+    }
   }
+  # With the fitted rows as the prediction rows, such an offset is the fitted one.
+  res <- fit(model_engine = "frequentist", formula = flow ~ offset(scale(log_distance)))
+  expect_equal(res$flow_adj, as.numeric(stats::fitted(attr(res, "model"))))
+  rows <- data.frame(
+    x = 1:6, z = c(2, 9, 4, 7, 1, 3), mpd_observed = rep(c(TRUE, FALSE), c(4, 2))
+  )
   expect_true(debiasR:::.validate_multilevel_offsets(
-    flow ~ x + offset(log(z)) + offset(z / 2) + (1 | g),
-    data.frame(x = 1:6, z = c(2, 9, 4, 7, 1, 3))
+    flow ~ x + offset(log(z)) + offset(z / 2) + (1 | g), rows[1:4, ], rows
   ))
 
+  # The true-flow prediction sets the coverage offset column to zero, which would also remove
+  # a user offset on that column.
+  true_flow <- function(...) {
+    fit(
+      target_scale = "true_flow",
+      observation_model = "coverage_offset",
+      bias_formula = ~ 0,
+      ...
+    )
+  }
+  for (engine in c("frequentist", "bayesian")) {
+    expect_error(
+      true_flow(
+        model_engine = engine,
+        mobility_formula = ~ offset(2 * log_observation_probability)
+      ),
+      "would be removed along with it"
+    )
+  }
+  res <- true_flow(
+    model_engine = "frequentist",
+    mobility_formula = ~ offset(2 * log(observation_probability))
+  )
+  expect_equal(
+    res$flow_adj,
+    exp(stats::coef(attr(res, "model"))[[1]] + 2 * res$log_observation_probability)
+  )
+
   # The latent backend builds its designs without offsets.
+  testthat::skip_if_not_installed("rstan")
   expect_error(
     fit(
       model_engine = "bayesian",

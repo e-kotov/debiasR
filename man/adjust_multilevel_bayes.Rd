@@ -115,11 +115,18 @@ that use \code{bias_e_origin} are the bias terms, and \code{offset()}
 terms that use it are an error. Use \code{mobility_formula} +
 \code{bias_formula} for other or precomputed bias variables.
 \code{offset()} terms are kept in the adjusted flows and are evaluated
-again on the prediction rows, so a term such as
-\code{offset(scale(x))} is an error; precompute it as a column.
+again on the prediction rows. A term that depends on which rows are
+present, such as \code{offset(scale(x))}, is an error when that changes
+its value for the fitted rows, as with
+\code{prediction_scope = "complete_grid"}; precompute it as a column.
+With \code{target_scale = "true_flow"}, an \code{offset()} term on
+\code{log_observation_probability} is an error, because the true-flow
+prediction sets that column to zero; use
+\code{log(observation_probability)} to keep the term.
 Random-effect terms in a covariance-structure wrapper, such as
 \code{diag(1 + log_distance | origin)}, are an error with the Bayesian
-engines, which would ignore or fail to read the wrapper; write
+engines, which would ignore or fail to read the wrapper; write an
+unstructured covariance as \code{(1 + log_distance | origin)} and
 uncorrelated random effects as \code{(1 + log_distance || origin)}.}
 
 \item{custom_formula}{Deprecated alias for \code{formula}.}

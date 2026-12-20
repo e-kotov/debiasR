@@ -32,9 +32,13 @@
 - Formulas that the fitting engine would not honour are now errors before
   fitting: random-effect terms in a covariance-structure wrapper such as
   `diag(1 + log_distance | origin)` with the Bayesian engines (rstanarm fitted
-  an unstructured covariance instead), `offset()` terms whose value for one
-  row depends on the other rows, such as `offset(scale(x))`, and `offset()`
-  terms with `observation_model = "latent_two_level"`.
+  an unstructured covariance instead; write that as
+  `(1 + log_distance | origin)`), `offset()` terms that get other values for
+  the fitted rows when they are evaluated again on the prediction rows, such
+  as `offset(scale(x))` with `prediction_scope = "complete_grid"`, `offset()`
+  terms on `log_observation_probability` with `target_scale = "true_flow"`
+  (the true-flow prediction sets that column to zero), and `offset()` terms
+  with `observation_model = "latent_two_level"`.
 
 # debiasR 0.0.0.9006
 
