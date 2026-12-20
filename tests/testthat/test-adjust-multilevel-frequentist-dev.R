@@ -441,50 +441,108 @@ test_that("split bias formula validates zero-bias counterfactual variables", {
   )
 })
 
+# Independent reference for the zero-bias counterfactual: refit the full model with glm() and
+# predict from the first coefficients, which belong to the `mobility` design.
+glm_counterfactual <- function(res, formula, mobility, offset = 0) {
+  data <- attr(res, "model")$data
+  x <- stats::model.matrix(mobility, data)
+  b <- stats::coef(suppressWarnings(stats::glm(formula, family = stats::poisson(), data = data)))
+  as.numeric(exp(x %*% b[seq_len(ncol(x))] + offset))
+}
+
+fit_toy_counterfactual <- function(toy, ...) {
+  suppressWarnings(adjust_multilevel_bayes(
+    mpd_od_df = toy$mpd_od,
+    coverage_df = toy$coverage,
+    covariates_df = toy$covariates,
+    distance_df = toy$distance,
+    model_engine = "frequentist",
+    scenario = "s1",
+    random_intercept = "none",
+    ...
+  ))
+}
+
 test_that("split bias formula counterfactual removes bias terms, not their variables", {
   toy <- make_multilevel_scenario_toy()
-  fit_toy <- function(...) {
-    adjust_multilevel_bayes(
-      mpd_od_df = toy$mpd_od,
-      coverage_df = toy$coverage,
-      covariates_df = toy$covariates,
-      distance_df = toy$distance,
-      model_engine = "frequentist",
-      scenario = "s1",
-      random_intercept = "none",
-      ...
-    )$flow_adj
-  }
 
-  expect_equal(
-    fit_toy(
-      mobility_formula = ~ log_distance,
-      bias_formula = ~ bias_e_origin + bias_e_origin:log_distance
-    ),
-    fit_toy(formula = flow ~ log_distance + bias_e_origin + bias_e_origin:log_distance)
+  res <- fit_toy_counterfactual(
+    toy,
+    mobility_formula = ~ log_distance,
+    bias_formula = ~ bias_e_origin + bias_e_origin:log_distance
   )
-  expect_equal(
-    fit_toy(mobility_formula = ~ log_distance, bias_formula = ~ I(1 - coverage_rate_o)),
-    fit_toy(mobility_formula = ~ log_distance, bias_formula = ~ bias_e_origin)
+  expect_equal(res$flow_adj, glm_counterfactual(
+    res, flow ~ log_distance + bias_e_origin + bias_e_origin:log_distance, ~ log_distance
+  ))
+
+  res <- fit_toy_counterfactual(
+    toy,
+    mobility_formula = ~ log_distance,
+    bias_formula = ~ I(1 - coverage_rate_o)
   )
+  expect_equal(res$flow_adj, glm_counterfactual(
+    res, flow ~ log_distance + I(1 - coverage_rate_o), ~ log_distance
+  ))
+
+  # A mobility offset stays in the counterfactual even when its variable is in a bias term.
+  res <- fit_toy_counterfactual(
+    toy,
+    mobility_formula = ~ offset(log_distance),
+    bias_formula = ~ bias_e_origin + bias_e_origin:log_distance
+  )
+  expect_equal(res$flow_adj, glm_counterfactual(
+    res, flow ~ offset(log_distance) + bias_e_origin + bias_e_origin:log_distance, ~ 1,
+    offset = attr(res, "model")$data$log_distance
+  ))
+
+  # Logical bias variables without an intercept are coded with a column for each value.
+  exposed_toy <- toy
+  exposed_toy$mpd_od$exposed <- rep(c(TRUE, FALSE, TRUE), 3)
+  res <- fit_toy_counterfactual(
+    exposed_toy,
+    mobility_formula = ~ 0 + log_distance,
+    bias_formula = ~ exposed
+  )
+  expect_equal(res$flow_adj, glm_counterfactual(
+    res, flow ~ 0 + log_distance + exposed, ~ 0 + log_distance
+  ))
+
+  # Coefficients follow design columns by position, even when two columns share a name.
+  exposed_toy$mpd_od$exposedTRUE <- c(0.3, 1.1, 0.2, 0.9, 0.4, 1.5, 0.7, 0.1, 0.6)
+  res <- fit_toy_counterfactual(
+    exposed_toy,
+    mobility_formula = ~ exposedTRUE + log_distance,
+    bias_formula = ~ exposed + I(rural_pct_o^2)
+  )
+  expect_equal(res$flow_adj, glm_counterfactual(
+    res, flow ~ exposedTRUE + log_distance + exposed + I(rural_pct_o^2),
+    ~ exposedTRUE + log_distance
+  ))
+
+  # Rows where a bias term is undefined still get the mobility-only prediction.
+  undefined_toy <- toy
+  undefined_toy$coverage$user_count <- c(20, 50, 120)
+  res <- fit_toy_counterfactual(
+    undefined_toy,
+    mobility_formula = ~ log_distance,
+    bias_formula = ~ I(sqrt(1 - 2 * coverage_rate_o) - 1)
+  )
+  expect_true(all(is.finite(res$flow_adj)))
+  expect_equal(res$flow_adj, glm_counterfactual(
+    res, flow ~ log_distance + I(sqrt(1 - 2 * coverage_rate_o) - 1), ~ log_distance
+  ))
+
   expect_error(
-    fit_toy(
+    fit_toy_counterfactual(
+      toy,
       mobility_formula = ~ rural_pct_o + log_distance,
       bias_formula = ~ bias_e_origin + rural_pct_o
     ),
     "also in `mobility_formula`"
   )
-  expect_equal(
-    fit_toy(
-      mobility_formula = ~ offset(log_distance),
-      bias_formula = ~ bias_e_origin + bias_e_origin:log_distance
-    ),
-    fit_toy(
-      formula = flow ~ offset(log_distance) + bias_e_origin + bias_e_origin:log_distance
-    )
-  )
   expect_error(
-    fit_toy(
+    fit_toy_counterfactual(
+      toy,
       mobility_formula = ~ log_distance,
       bias_formula = ~ offset(rep(log(2), 9)) + poly(bias_e_origin, 2)
     ),
@@ -494,71 +552,69 @@ test_that("split bias formula counterfactual removes bias terms, not their varia
 
 test_that("combined formula counterfactual removes bias terms, not their variables", {
   toy <- make_multilevel_scenario_toy()
-  fit_toy <- function(...) {
-    adjust_multilevel_bayes(
-      mpd_od_df = toy$mpd_od,
-      coverage_df = toy$coverage,
-      covariates_df = toy$covariates,
-      distance_df = toy$distance,
-      model_engine = "frequentist",
-      scenario = "s1",
-      random_intercept = "none",
-      ...
-    )$flow_adj
+
+  for (formula in list(
+    flow ~ log_distance + poly(bias_e_origin, 2),
+    flow ~ log_distance + log(bias_e_origin),
+    flow ~ log_distance + bias_e_origin + bias_e_origin:log_distance + poly(bias_e_origin, 2),
+    flow ~ log_distance + I(bias_e_origin^2) + I(2 * bias_e_origin^2)
+  )) {
+    res <- fit_toy_counterfactual(toy, formula = formula)
+    expect_equal(res$flow_adj, glm_counterfactual(res, formula, ~ log_distance))
   }
 
-  expect_equal(
-    fit_toy(formula = flow ~ log_distance + poly(bias_e_origin, 2)),
-    fit_toy(
-      mobility_formula = ~ log_distance,
-      bias_formula = ~ poly(bias_e_origin, 2)
-    )
-  )
-  expect_equal(
-    fit_toy(formula = flow ~ log_distance + log(bias_e_origin)),
-    fit_toy(
-      mobility_formula = ~ log_distance,
-      bias_formula = ~ log(bias_e_origin)
-    )
-  )
-  expect_equal(
-    fit_toy(
-      formula = flow ~ log_distance + bias_e_origin +
-        bias_e_origin:log_distance + poly(bias_e_origin, 2)
-    ),
-    fit_toy(
-      mobility_formula = ~ log_distance,
-      bias_formula = ~ bias_e_origin + bias_e_origin:log_distance +
-        poly(bias_e_origin, 2)
-    )
-  )
   expect_error(
-    fit_toy(
-      formula = flow ~ log_distance + offset(bias_e_origin) +
-        poly(bias_e_origin, 2)
+    fit_toy_counterfactual(
+      toy,
+      formula = flow ~ log_distance + offset(bias_e_origin) + poly(bias_e_origin, 2)
     ),
     "`offset\\(\\)` terms in `formula` that use `bias_e_origin`"
   )
   expect_error(
-    fit_toy(
+    fit_toy_counterfactual(
+      toy,
       mobility_formula = ~ log_distance,
       bias_formula = ~ offset(log(bias_e_origin)) + bias_e_origin
     ),
     "`offset\\(\\)` terms in `bias_formula`"
   )
+})
 
-  # Zeroing `bias_e_origin` removes a term that has it as an untransformed factor, so such
-  # formulas keep the variable-zeroing route that every backend, including brms, supports.
-  combined_term_keys <- function(formula) {
-    debiasR:::.resolve_multilevel_bias_term_keys(
-      debiasR:::.resolve_multilevel_user_formula(formula = formula)
+test_that("counterfactual sets bias variables to zero only when that removes the bias terms", {
+  toy <- make_multilevel_scenario_toy()
+  data <- attr(fit_toy_counterfactual(toy, formula = flow ~ log_distance), "model")$data
+  plan <- function(...) {
+    info <- debiasR:::.resolve_multilevel_user_formula(...)
+    debiasR:::.resolve_multilevel_counterfactual(
+      info, info$formula, data, data, info$bias_variables
     )
   }
-  expect_null(combined_term_keys(
-    flow ~ log_distance + bias_e_origin + bias_e_origin:log1p(log_distance)
-  ))
+
+  # Setting variables to zero is the route that every backend, including brms, supports.
   expect_equal(
-    combined_term_keys(flow ~ log_distance + bias_e_origin:log(bias_e_origin)),
+    plan(
+      mobility_formula = ~ log_distance,
+      bias_formula = ~ bias_e_origin + bias_e_origin:log_distance
+    ),
+    list(zero_variables = "bias_e_origin", bias_term_keys = NULL)
+  )
+  expect_equal(
+    plan(
+      mobility_formula = ~ log_distance,
+      bias_formula = ~ bias_e_origin + bias_e_origin:rural_pct_o
+    ),
+    list(zero_variables = c("bias_e_origin", "rural_pct_o"), bias_term_keys = NULL)
+  )
+  expect_null(plan(formula = flow ~ log_distance + I(bias_e_origin^2))$bias_term_keys)
+  expect_null(plan(
+    formula = flow ~ log_distance + bias_e_origin + bias_e_origin:log1p(log_distance)
+  )$bias_term_keys)
+  expect_equal(
+    plan(formula = flow ~ log_distance + poly(bias_e_origin, 2))$bias_term_keys,
+    "poly(bias_e_origin, 2)"
+  )
+  expect_equal(
+    plan(formula = flow ~ log_distance + bias_e_origin:log(bias_e_origin))$bias_term_keys,
     "bias_e_origin:log(bias_e_origin)"
   )
 })

@@ -10,12 +10,14 @@
   bias terms such as `poly(bias_e_origin, 2)` or `log(bias_e_origin)` were
   evaluated at zero rather than removed, in both the split
   `mobility_formula` + `bias_formula` interface and the combined `formula`
-  interface.
+  interface. Bias variables are still set to zero when that removes exactly
+  the bias terms, so results for plain numeric bias variables are unchanged.
 - In this mode, a `bias_formula` term that is also in `mobility_formula`, an
   `offset()` term in `bias_formula`, and an `offset()` term in `formula` that
   uses `bias_e_origin` are now errors instead of silently wrong adjusted flows.
-  With `backend = "brms"`, bias terms that setting their variable to zero
-  cannot remove are an error; precompute them as columns.
+  With `backend = "brms"`, bias terms that setting their variables to zero
+  cannot remove, such as `poly(bias_e_origin, 2)`, are an error; precompute
+  them as columns.
 
 # debiasR 0.0.0.9006
 

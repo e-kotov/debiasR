@@ -15,7 +15,11 @@
 #' the fixed-effect bias terms set to zero: the terms of \code{bias_formula}
 #' when using \code{mobility_formula} + \code{bias_formula}, or the terms of
 #' \code{formula} that use \code{bias_e_origin} otherwise. It then summarizes
-#' draw-level adjusted flows by mean or median.
+#' draw-level adjusted flows by mean or median. With \code{backend = "brms"},
+#' the bias terms must be ones that setting their variables to zero removes,
+#' such as \code{bias_e_origin} or \code{bias_e_origin:log_distance};
+#' transformed terms such as \code{poly(bias_e_origin, 2)} are an error, so
+#' precompute them as a column and name it in \code{bias_formula}.
 #'
 #' In \code{target_scale = "true_flow"} mode, coverage is treated as an
 #' observation-process offset. The fitted model is
@@ -83,7 +87,8 @@
 #'   fixed-effect terms that use it are set to zero term-wise, including
 #'   transformed terms such as \code{poly(bias_e_origin, 2)}, and
 #'   \code{offset()} terms that use it are an error. Use
-#'   \code{mobility_formula} + \code{bias_formula} for other bias variables.
+#'   \code{mobility_formula} + \code{bias_formula} for other bias variables,
+#'   including precomputed bias columns.
 #' @param custom_formula Deprecated alias for \code{formula}.
 #' @param mobility_formula Optional one-sided formula for the conceptual
 #'   true-flow component, for example
@@ -478,16 +483,17 @@ adjust_multilevel_bayes <- function(mpd_od_df,
   }
   .validate_multilevel_formula_random_effects(fit_df, fit_formula)
   bias_terms <- .resolve_multilevel_bias_terms(fit_formula_info, fit_formula)
-  bias_term_keys <- NULL
+  counterfactual <- list(zero_variables = bias_terms, bias_term_keys = NULL)
   if (target_scale == "mpd_counterfactual") {
     .validate_multilevel_bias_terms_for_counterfactual(prediction_df, bias_terms)
-    bias_term_keys <- .resolve_multilevel_bias_term_keys(fit_formula_info)
-    if (!is.null(bias_term_keys) && backend == "brms") {
+    counterfactual <- .resolve_multilevel_counterfactual(
+      fit_formula_info, fit_formula, fit_df, prediction_df, bias_terms
+    )
+    if (!is.null(counterfactual$bias_term_keys) && backend == "brms") {
       stop(
-        "`backend = 'brms'` supports only bias terms that are removed by setting their ",
-        "variable to zero: plain variables in `bias_formula` that `mobility_formula` ",
-        "does not use, or `formula` terms that contain untransformed `bias_e_origin`. ",
-        "Precompute the transformed bias term as a column."
+        "`backend = 'brms'` supports only bias terms that setting their bias variables ",
+        "to zero removes without changing the other terms. Precompute the transformed ",
+        "bias term as a column, or use `backend = 'rstanarm'`."
       )
     }
   }
@@ -563,19 +569,18 @@ adjust_multilevel_bayes <- function(mpd_od_df,
       flow_mpd_pred_draws <- exp(lin_mpd)
       flow_adj_draws <- exp(lin_true)
     } else {
-      bias_zero_df <- if (is.null(bias_term_keys)) {
-        .counterfactual_multilevel_bias_data(prediction_df, bias_terms = bias_terms)
+      lin_true <- if (is.null(counterfactual$bias_term_keys)) {
+        .posterior_linpred_fixef(
+          fit = fit,
+          backend = backend,
+          newdata = .counterfactual_multilevel_bias_data(
+            prediction_df,
+            bias_terms = counterfactual$zero_variables
+          )
+        )
       } else {
-        prediction_df
-      }
-      lin_true <- .posterior_linpred_fixef(
-        fit = fit,
-        backend = backend,
-        newdata = bias_zero_df
-      )
-      if (!is.null(bias_term_keys)) {
-        lin_true <- lin_true - .multilevel_bias_term_linpred(
-          fit, prediction_df, bias_term_keys, coefs = as.matrix(fit)
+        .multilevel_linpred_without_bias_terms(
+          fit, backend, prediction_df, counterfactual$bias_term_keys
         )
       }
 
@@ -1012,10 +1017,12 @@ adjust_multilevel_bayes <- function(mpd_od_df,
   }
   .validate_multilevel_formula_random_effects(fit_df, fit_formula)
   bias_terms <- .resolve_multilevel_bias_terms(fit_formula_info, fit_formula)
-  bias_term_keys <- NULL
+  counterfactual <- list(zero_variables = bias_terms, bias_term_keys = NULL)
   if (target_scale == "mpd_counterfactual") {
     .validate_multilevel_bias_terms_for_counterfactual(prediction_df, bias_terms)
-    bias_term_keys <- .resolve_multilevel_bias_term_keys(fit_formula_info)
+    counterfactual <- .resolve_multilevel_counterfactual(
+      fit_formula_info, fit_formula, fit_df, prediction_df, bias_terms
+    )
   }
 
   fit <- .fit_multilevel_frequentist(
@@ -1033,17 +1040,18 @@ adjust_multilevel_bayes <- function(mpd_od_df,
     flow_mpd_pred <- exp(as.numeric(lin_mpd))
     flow_adj <- exp(as.numeric(lin_true))
   } else {
-    bias_zero_df <- if (is.null(bias_term_keys)) {
-      .counterfactual_multilevel_bias_data(prediction_df, bias_terms = bias_terms)
+    lin_true <- if (is.null(counterfactual$bias_term_keys)) {
+      .predict_linpred_fixef_frequentist(
+        fit,
+        .counterfactual_multilevel_bias_data(
+          prediction_df,
+          bias_terms = counterfactual$zero_variables
+        )
+      )
     } else {
-      prediction_df
-    }
-    lin_true <- .predict_linpred_fixef_frequentist(fit, bias_zero_df)
-    if (!is.null(bias_term_keys)) {
-      coefs <- if (inherits(fit, "merMod")) lme4::fixef(fit) else stats::coef(fit)
-      lin_true <- lin_true - as.numeric(.multilevel_bias_term_linpred(
-        fit, prediction_df, bias_term_keys, coefs = rbind(coefs)
-      ))
+      .multilevel_linpred_without_bias_terms(
+        fit, "frequentist", prediction_df, counterfactual$bias_term_keys
+      )
     }
     flow_adj <- exp(as.numeric(lin_true))
     flow_mpd_pred <- rep(NA_real_, length(flow_adj))
@@ -2203,21 +2211,44 @@ adjust_multilevel_bayes <- function(mpd_od_df,
   ))
 }
 
-# NULL when setting the `bias_formula` variables to zero removes exactly the bias terms
-# (plain variables that `mobility_formula` does not use). Otherwise the terms that
-# `.multilevel_bias_term_linpred()` has to take out of the linear predictor.
-.resolve_multilevel_bias_term_keys <- function(formula_info) {
-  if (!identical(formula_info$interface, "split")) {
-    if (identical(formula_info$interface, "combined") &&
-        length(formula_info$bias_variables) > 0L) {
-      return(.resolve_combined_bias_term_keys(formula_info))
-    }
-    return(NULL)
+# How `target_scale = "mpd_counterfactual"` removes the bias terms. `zero_variables` are set
+# to zero before prediction when that removes exactly the bias terms; otherwise
+# `bias_term_keys` names the terms that `.multilevel_linpred_without_bias_terms()` leaves out.
+.resolve_multilevel_counterfactual <- function(formula_info,
+                                               formula,
+                                               fit_df,
+                                               prediction_df,
+                                               bias_terms) {
+  plan <- list(zero_variables = bias_terms, bias_term_keys = NULL)
+  interface <- formula_info$interface
+  if (!interface %in% c("split", "combined") || length(formula_info$bias_variables) == 0L) {
+    return(plan)
   }
-  # `offset()` terms have no model-matrix column, so neither variable zeroing nor term
-  # subtraction removes them from the counterfactual. Offsets in `mobility_formula` stay
-  # in it, as they should: zeroing applies only when no bias variable is a
-  # `mobility_formula` variable, and term subtraction predicts on the original data.
+  if (identical(interface, "split")) {
+    bias_keys <- .split_bias_term_keys(formula_info)
+    zero_variables <- setdiff(formula_info$bias_variables, formula_info$mobility_variables)
+  } else {
+    bias_keys <- .combined_bias_term_keys(formula_info)
+    zero_variables <- formula_info$bias_variables
+  }
+  if (length(bias_keys) == 0L) {
+    return(plan)
+  }
+  fixed_formula <- .one_sided_fixed_formula(
+    formula,
+    drop_intercept = attr(stats::terms(formula), "intercept") == 0L
+  )
+  if (.multilevel_bias_zeroing_is_exact(
+    fixed_formula, fit_df, prediction_df, bias_keys, zero_variables
+  )) {
+    return(list(zero_variables = zero_variables, bias_term_keys = NULL))
+  }
+  list(zero_variables = character(), bias_term_keys = bias_keys)
+}
+
+# Split interface: the bias terms are the terms of `bias_formula`.
+.split_bias_term_keys <- function(formula_info) {
+  # `offset()` terms have no model-matrix column, so the counterfactual cannot remove them.
   bias_rhs <- .one_sided_fixed_formula(formula_info$bias_formula)
   if (length(attr(stats::terms(bias_rhs), "offset")) > 0L) {
     stop(
@@ -2238,23 +2269,15 @@ adjust_multilevel_bayes <- function(mpd_od_df,
       ". Use a separate bias variable."
     )
   }
-  if (all(bias_keys %in% formula_info$bias_variables) &&
-      !any(formula_info$bias_variables %in% formula_info$mobility_variables)) {
-    return(NULL)
-  }
   bias_keys
 }
 
 # Combined interface: the bias terms are the terms of `formula` that use a recognized bias
-# variable. NULL when setting the bias variable to zero removes exactly those terms (each
-# has the bare bias variable as a factor, for example `bias_e_origin:log1p(log_distance)`,
-# and none transforms it); otherwise the keys of all bias terms, which
-# `.multilevel_bias_term_linpred()` has to take out of the linear predictor.
-.resolve_combined_bias_term_keys <- function(formula_info) {
+# variable.
+.combined_bias_term_keys <- function(formula_info) {
   bias_variables <- formula_info$bias_variables
   fterms <- stats::terms(.one_sided_fixed_formula(formula_info$formula))
-  # Zeroing a bias variable changes an offset that uses it, and term subtraction cannot
-  # remove an offset's contribution.
+  # The counterfactual cannot remove an offset's contribution.
   vars <- attr(fterms, "variables")
   for (i in attr(fterms, "offset")) {
     if (any(all.vars(vars[[i + 1L]]) %in% bias_variables)) {
@@ -2267,43 +2290,123 @@ adjust_multilevel_bayes <- function(mpd_od_df,
   }
   factors <- attr(fterms, "factors")
   if (length(factors) == 0L) {
-    return(NULL)
+    return(character())
   }
-  exprs <- lapply(rownames(factors), function(e) str2expression(e)[[1]])
-  uses_bias <- vapply(exprs, function(e) any(all.vars(e) %in% bias_variables), logical(1))
-  bare_bias <- vapply(
-    exprs, function(e) is.name(e) && as.character(e) %in% bias_variables,
+  uses_bias <- vapply(
+    rownames(factors),
+    function(e) any(all.vars(str2expression(e)) %in% bias_variables),
     logical(1)
   )
-  term_used <- factors > 0
-  bias_terms <- apply(term_used, 2L, function(used) any(uses_bias[used]))
-  if (!any(bias_terms)) {
-    return(NULL)
-  }
-  zeroed_by_variable <- apply(term_used, 2L, function(used) {
-    any(bare_bias[used]) && !any((uses_bias & !bare_bias)[used])
-  })
-  if (all(zeroed_by_variable[bias_terms])) {
-    return(NULL)
-  }
-  .formula_term_keys(fterms)[bias_terms]
+  .formula_term_keys(fterms)[apply(factors > 0, 2L, function(used) any(uses_bias[used]))]
 }
 
-# Fixed-effect contribution of the `bias_formula` terms to the linear predictor: one row
-# per row of `coefs` (posterior draws, or one row of estimates), one column per data row.
-.multilevel_bias_term_linpred <- function(fit, newdata, bias_term_keys, coefs) {
+# TRUE when setting `zero_variables` to zero in `prediction_df` turns every bias-term column
+# of the fixed-effect design into zero and leaves the other columns and the offsets as they
+# are. Checked on the data rather than read from the formula, so `I(bias_e_origin^2)` and
+# interactions qualify, while `poly()` terms and factor-coded logical columns do not.
+.multilevel_bias_zeroing_is_exact <- function(formula,
+                                              fit_df,
+                                              prediction_df,
+                                              bias_term_keys,
+                                              zero_variables) {
+  if (length(zero_variables) == 0L) {
+    return(FALSE)
+  }
+  tryCatch({
+    # Terms with the `predvars` of the fitting data, as used by prediction.
+    fterms <- stats::terms(stats::model.frame(formula, fit_df))
+    design <- function(data) {
+      mf <- stats::model.frame(fterms, data, na.action = stats::na.pass)
+      list(x = stats::model.matrix(fterms, mf), offset = stats::model.offset(mf))
+    }
+    observed <- design(prediction_df)
+    zeroed <- design(.counterfactual_multilevel_bias_data(prediction_df, zero_variables))
+    bias_cols <- attr(observed$x, "assign") %in%
+      which(.formula_term_keys(fterms) %in% bias_term_keys)
+    identical(colnames(observed$x), colnames(zeroed$x)) &&
+      isTRUE(all(zeroed$x[, bias_cols] == 0)) &&
+      identical(
+        unname(observed$x[, !bias_cols, drop = FALSE]),
+        unname(zeroed$x[, !bias_cols, drop = FALSE])
+      ) &&
+      identical(observed$offset, zeroed$offset)
+  }, error = function(e) FALSE)
+}
+
+# Fixed-effect linear predictor for `newdata` without the bias terms: the other columns of
+# the fitted design times their coefficients, plus offsets. One row per posterior draw (or one
+# row of estimates), one column per row of `newdata`. Built from the design rather than from
+# the engine's prediction so that undefined bias columns drop out and coefficients are
+# matched to columns by position.
+.multilevel_linpred_without_bias_terms <- function(fit, backend, newdata, bias_term_keys) {
   fit_terms <- stats::delete.response(stats::terms(fit))
-  x <- stats::model.matrix(
-    fit_terms,
-    stats::model.frame(fit_terms, newdata, na.action = stats::na.pass)
-  )
-  fit_keys <- .formula_term_keys(fit_terms)
-  stopifnot(bias_term_keys %in% fit_keys)
-  bias_cols <- attr(x, "assign") %in% which(fit_keys %in% bias_term_keys)
-  x <- x[, bias_cols, drop = FALSE]
-  coefs <- coefs[, match(colnames(x), colnames(coefs)), drop = FALSE]
+  xlevels <- if (isS4(fit)) NULL else fit$xlevels
+  contrasts <- if (isS4(fit)) NULL else fit$contrasts
+  design <- function(mf) {
+    offset <- stats::model.offset(mf)
+    list(
+      x = stats::model.matrix(fit_terms, mf, contrasts.arg = contrasts),
+      offset = if (is.null(offset)) 0 else offset
+    )
+  }
+  linpred <- function(coefs, d, keep) {
+    t(t(coefs[, keep, drop = FALSE] %*% t(d$x[, keep, drop = FALSE])) + d$offset)
+  }
+
+  fitted <- design(if (backend == "rstanarm") fit$model else stats::model.frame(fit))
+  coefs <- .multilevel_fixef_by_design_column(fit, backend, colnames(fitted$x))
   coefs[is.na(coefs)] <- 0 # aliased coefficients do not enter the prediction
-  coefs %*% t(x)
+  fitted_linpred <- if (backend == "rstanarm") {
+    as.matrix(rstanarm::posterior_linpred(fit, transform = FALSE, re.form = NA))
+  } else if (inherits(fit, "merMod")) {
+    rbind(stats::predict(fit, type = "link", re.form = NA))
+  } else {
+    rbind(stats::predict(fit, type = "link"))
+  }
+  rebuilt <- linpred(coefs, fitted, rep(TRUE, ncol(fitted$x)))
+  if (!isTRUE(all.equal(unname(rebuilt), unname(fitted_linpred), tolerance = 1e-8))) {
+    stop(
+      "Could not rebuild the fitted fixed-effect linear predictor from the model design, ",
+      "so the bias terms cannot be removed reliably. Precompute the transformed bias ",
+      "term as a column or remove collinear terms."
+    )
+  }
+
+  new <- design(stats::model.frame(
+    fit_terms, newdata, na.action = stats::na.pass, xlev = xlevels
+  ))
+  if (!identical(colnames(new$x), colnames(fitted$x))) {
+    stop("The prediction data do not give the fitted fixed-effect design columns.")
+  }
+  keep <- !attr(new$x, "assign") %in% which(.formula_term_keys(fit_terms) %in% bias_term_keys)
+  linpred(coefs, new, keep)
+}
+
+# Fixed-effect coefficients aligned by position with the full fixed-effect design columns,
+# with NA where the engine dropped or aliased a column: a one-row matrix of estimates, or a
+# matrix of posterior draws.
+.multilevel_fixef_by_design_column <- function(fit, backend, design_columns) {
+  if (backend == "rstanarm") {
+    fixed <- names(rstanarm::fixef(fit))
+    draws <- as.matrix(fit)
+    retained <- !design_columns %in% fit$dropped_cols
+    if (sum(retained) != length(fixed) ||
+        !identical(colnames(draws)[seq_along(fixed)], fixed)) {
+      stop("Could not match the rstanarm fixed-effect draws to the model design columns.")
+    }
+    coefs <- matrix(NA_real_, nrow(draws), length(design_columns))
+    coefs[, retained] <- draws[, seq_along(fixed)]
+    return(coefs)
+  }
+  coefs <- if (inherits(fit, "merMod")) {
+    lme4::fixef(fit, add.dropped = TRUE)
+  } else {
+    stats::coef(fit)
+  }
+  if (length(coefs) != length(design_columns)) {
+    stop("Could not match the fitted coefficients to the model design columns.")
+  }
+  rbind(unname(coefs))
 }
 
 .counterfactual_multilevel_bias_data <- function(data, bias_terms = "bias_e_origin") {

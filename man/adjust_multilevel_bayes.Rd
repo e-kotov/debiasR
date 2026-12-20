@@ -115,7 +115,8 @@ random-effect terms supported by the chosen engine. In
 fixed-effect terms that use it are set to zero term-wise, including
 transformed terms such as \code{poly(bias_e_origin, 2)}, and
 \code{offset()} terms that use it are an error. Use
-\code{mobility_formula} + \code{bias_formula} for other bias variables.}
+\code{mobility_formula} + \code{bias_formula} for other bias variables,
+including precomputed bias columns.}
 
 \item{custom_formula}{Deprecated alias for \code{formula}.}
 
@@ -268,7 +269,11 @@ computed from a formula-aware fixed-effect counterfactual prediction with
 the fixed-effect bias terms set to zero: the terms of \code{bias_formula}
 when using \code{mobility_formula} + \code{bias_formula}, or the terms of
 \code{formula} that use \code{bias_e_origin} otherwise. It then summarizes
-draw-level adjusted flows by mean or median.
+draw-level adjusted flows by mean or median. With \code{backend = "brms"},
+the bias terms must be ones that setting their variables to zero removes,
+such as \code{bias_e_origin} or \code{bias_e_origin:log_distance};
+transformed terms such as \code{poly(bias_e_origin, 2)} are an error, so
+precompute them as a column and name it in \code{bias_formula}.
 
 In \code{target_scale = "true_flow"} mode, coverage is treated as an
 observation-process offset. The fitted model is
