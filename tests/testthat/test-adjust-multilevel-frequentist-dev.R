@@ -784,17 +784,28 @@ test_that("formulas the fitting engine would not honour are errors before fittin
     flow ~ x + (1 | g) + diag(1 + x | h, hom = TRUE) + ar1(0 + x | k),
     supported = TRUE
   ))
-  # lme4 reads `hom` by name only and the random-effect term by position only.
+  # lme4 reads `hom` by name only, not for `us()`, and the random-effect term by position
+  # only.
   for (unread in list(
     flow ~ x + diag(hom = TRUE, 1 + x | g),
     flow ~ x + diag(1 + x | g, TRUE),
     flow ~ x + diag(re = 1 + x | g, hom = TRUE),
+    flow ~ x + us(1 + x | g, hom = TRUE),
     flow ~ x + (1 | g) + ifelse(x > 1 | z > 0, 1, 0)
   )) {
     expect_error(
       debiasR:::.validate_multilevel_covariance_wrappers(unread, supported = TRUE),
       "random-effect term as the first argument"
     )
+  }
+  # The fitting engine still fits a random-effect term that the formula removes with `-`.
+  for (removed in list(flow ~ x - (1 | g), flow ~ x + (1 | h) - diag(1 + x | g))) {
+    for (supported in c(TRUE, FALSE)) {
+      expect_error(
+        debiasR:::.validate_multilevel_covariance_wrappers(removed, supported = supported),
+        "must be added as whole terms"
+      )
+    }
   }
 
   # Prediction evaluates offsets again on the prediction rows, where an offset centred on
@@ -817,6 +828,28 @@ test_that("formulas the fitting engine would not honour are errors before fittin
       )
     }
   }
+  # The counterfactual sets the bias variables to zero, here `exposure`, which the mobility
+  # offset reads without naming it.
+  exposure_toy <- toy
+  exposure_toy$mpd_od$exposure <- 3:38
+  for (engine in c("frequentist", "bayesian")) {
+    expect_error(
+      fit(
+        toy_data = exposure_toy,
+        model_engine = engine,
+        mobility_formula = ~ offset(log(get("exposure"))),
+        bias_formula = ~ bias_e_origin:exposure:mpd_source
+      ),
+      "must not change when the counterfactual"
+    )
+  }
+  res <- fit(
+    toy_data = exposure_toy,
+    model_engine = "frequentist",
+    mobility_formula = ~ offset(log(exposure)),
+    bias_formula = ~ bias_e_origin:mpd_source
+  )
+  expect_equal(res$flow_adj, exp(stats::coef(attr(res, "model"))[[1]]) * 3:38)
   # With the fitted rows as the prediction rows, such an offset is the fitted one.
   res <- fit(model_engine = "frequentist", formula = flow ~ offset(scale(log_distance)))
   expect_equal(res$flow_adj, as.numeric(stats::fitted(attr(res, "model"))))

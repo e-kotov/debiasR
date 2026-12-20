@@ -115,8 +115,10 @@ that use \code{bias_e_origin} are the bias terms, and \code{offset()}
 terms that use it are an error. Use \code{mobility_formula} +
 \code{bias_formula} for other or precomputed bias variables.
 \code{offset()} terms are kept in the adjusted flows and are evaluated
-again on the prediction rows. A term that depends on which rows are
-present, such as \code{offset(scale(x))}, is an error when that changes
+again on the prediction rows; a term that changes when the counterfactual
+sets the bias variables to zero is an error. A term that depends on
+which rows are present, such as \code{offset(scale(x))}, is an error
+when that changes
 its value for the fitted rows, as with
 \code{prediction_scope = "complete_grid"}; precompute it as a column.
 With \code{target_scale = "true_flow"}, an \code{offset()} term on
@@ -130,9 +132,10 @@ unstructured covariance as \code{(1 + log_distance | origin)} and
 uncorrelated random effects as \code{(1 + log_distance || origin)}.
 The frequentist engine accepts \pkg{lme4}'s \code{us()},
 \code{diag()}, \code{cs()} and \code{ar1()} written as
-\code{diag(1 + log_distance | origin)} or
+\code{diag(1 + log_distance | origin)} or, except for \code{us()},
 \code{diag(1 + log_distance | origin, hom = TRUE)}; any other term with
-\code{|} inside a call is an error.}
+\code{|} inside a call is an error, and so is a random-effect term that
+the formula removes with \code{-}, which the engines would still fit.}
 
 \item{custom_formula}{Deprecated alias for \code{formula}.}
 

@@ -34,8 +34,10 @@
   `diag(1 + log_distance | origin)` with the Bayesian engines (rstanarm fitted
   an unstructured covariance instead; write that as
   `(1 + log_distance | origin)`), wrappers not written as `diag(1 + log_distance | origin)` or
-  `diag(1 + log_distance | origin, hom = TRUE)`, for which lme4 fits another
-  covariance, `offset()` terms that get other values for
+  `diag(1 + log_distance | origin, hom = TRUE)` (`us()` without `hom`), for
+  which lme4 fits another covariance, random-effect terms that the formula
+  removes with `-` (the engines still fit them), `offset()` terms that change
+  when the counterfactual sets the bias variables to zero, `offset()` terms that get other values for
   the fitted rows when they are evaluated again on the prediction rows, such
   as `offset(scale(x))` with `prediction_scope = "complete_grid"`, `offset()`
   terms on `log_observation_probability` with `target_scale = "true_flow"`
