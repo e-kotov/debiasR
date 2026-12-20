@@ -682,6 +682,20 @@ test_that("counterfactual stops when zeroing bias variables cannot remove the bi
     ),
     "changes `mobility_formula` term"
   )
+  # A `log(0)` offset on the unobserved grid row still gives a prediction, so its undefined
+  # bias column counts.
+  grid_toy <- make_multilevel_scenario_toy(zero_filled = TRUE)
+  grid_toy$mpd_od$eligible <- c(2, 3, 4, 2, 3, 4, 2, 3, 0)
+  grid_toy$mpd_od$exposed <- c(1, 0, 2, 1, 3, 0, 2, 1, 0)
+  expect_error(
+    fit_toy_counterfactual(
+      grid_toy,
+      mobility_formula = ~ log_distance + offset(log(eligible)),
+      bias_formula = ~ I(exposed / eligible),
+      prediction_scope = "complete_grid"
+    ),
+    not_removed
+  )
   # Centred on all fitting rows, zero is no longer the centre of `scale(exposed)`.
   scale_toy <- toy
   scale_toy$mpd_od$eligible <- c(-1, 1, 1, 4, 4, 4, 9, 9, 9)
