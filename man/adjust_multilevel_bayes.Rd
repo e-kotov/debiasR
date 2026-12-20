@@ -109,7 +109,11 @@ not supplied; formula random-effect terms such as \code{(1 | origin)} or
 response should usually be \code{flow}. The formula can include any
 prepared covariate columns, \code{log_distance}, \code{bias_e_origin},
 scenario columns such as \code{mpd_source} and \code{mpd_time}, and
-random-effect terms supported by the chosen engine.}
+random-effect terms supported by the chosen engine. In
+\code{target_scale = "mpd_counterfactual"} mode, the fixed-effect terms
+that use \code{bias_e_origin} are the bias terms, and \code{offset()}
+terms that use it are an error. Use \code{mobility_formula} +
+\code{bias_formula} for other or precomputed bias variables.}
 
 \item{custom_formula}{Deprecated alias for \code{formula}.}
 
@@ -122,8 +126,13 @@ Supply together with \code{bias_formula}; do not combine with
 \item{bias_formula}{Optional one-sided formula for the conceptual MPD
 observation-bias component, for example \code{~ bias_e_origin}. Supply
 together with \code{mobility_formula}. Fixed-effect variables in this
-formula must be numeric, integer, or logical because the adjusted
-counterfactual sets them to zero.}
+formula must be numeric, integer, or logical. The adjusted counterfactual
+removes the terms of this formula, not the variables they use:
+\code{~ bias_e_origin + bias_e_origin:log_distance} sets
+\code{bias_e_origin} to zero and keeps the \code{log_distance} term of
+\code{mobility_formula}. A term that is also in \code{mobility_formula}
+is an error, and so are \code{offset()} terms in this formula in
+\code{target_scale = "mpd_counterfactual"} mode.}
 
 \item{model_family}{Count family: \code{"poisson"}, \code{"negbin"},
 \code{"zip"}, or \code{"zinb"}.}
@@ -254,8 +263,13 @@ MPD observation-bias predictors.
 
 In \code{target_scale = "mpd_counterfactual"} mode, the adjusted flow is
 computed from a formula-aware fixed-effect counterfactual prediction with
-the numeric variables in \code{bias_formula} set to zero, then summarizes
-draw-level adjusted flows by mean or median.
+the bias terms removed, then summarizes draw-level adjusted flows by mean or
+median. The bias terms are removed by setting bias variables to zero: the
+\code{bias_formula} variables that \code{mobility_formula} does not use, or
+\code{bias_e_origin} in \code{formula}. Bias terms that this does not
+remove, such as \code{poly(bias_e_origin, 2)} or \code{log(bias_e_origin)},
+are an error; precompute them as a numeric column that is zero when there is
+no bias.
 
 In \code{target_scale = "true_flow"} mode, coverage is treated as an
 observation-process offset. The fitted model is

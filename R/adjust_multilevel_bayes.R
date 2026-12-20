@@ -12,8 +12,13 @@
 #'
 #' In \code{target_scale = "mpd_counterfactual"} mode, the adjusted flow is
 #' computed from a formula-aware fixed-effect counterfactual prediction with
-#' the numeric variables in \code{bias_formula} set to zero, then summarizes
-#' draw-level adjusted flows by mean or median.
+#' the bias terms removed, then summarizes draw-level adjusted flows by mean or
+#' median. The bias terms are removed by setting bias variables to zero: the
+#' \code{bias_formula} variables that \code{mobility_formula} does not use, or
+#' \code{bias_e_origin} in \code{formula}. Bias terms that this does not
+#' remove, such as \code{poly(bias_e_origin, 2)} or \code{log(bias_e_origin)},
+#' are an error; precompute them as a numeric column that is zero when there is
+#' no bias.
 #'
 #' In \code{target_scale = "true_flow"} mode, coverage is treated as an
 #' observation-process offset. The fitted model is
@@ -75,7 +80,11 @@
 #'   response should usually be \code{flow}. The formula can include any
 #'   prepared covariate columns, \code{log_distance}, \code{bias_e_origin},
 #'   scenario columns such as \code{mpd_source} and \code{mpd_time}, and
-#'   random-effect terms supported by the chosen engine.
+#'   random-effect terms supported by the chosen engine. In
+#'   \code{target_scale = "mpd_counterfactual"} mode, the fixed-effect terms
+#'   that use \code{bias_e_origin} are the bias terms, and \code{offset()}
+#'   terms that use it are an error. Use \code{mobility_formula} +
+#'   \code{bias_formula} for other or precomputed bias variables.
 #' @param custom_formula Deprecated alias for \code{formula}.
 #' @param mobility_formula Optional one-sided formula for the conceptual
 #'   true-flow component, for example
@@ -85,8 +94,13 @@
 #' @param bias_formula Optional one-sided formula for the conceptual MPD
 #'   observation-bias component, for example \code{~ bias_e_origin}. Supply
 #'   together with \code{mobility_formula}. Fixed-effect variables in this
-#'   formula must be numeric, integer, or logical because the adjusted
-#'   counterfactual sets them to zero.
+#'   formula must be numeric, integer, or logical. The adjusted counterfactual
+#'   removes the terms of this formula, not the variables they use:
+#'   \code{~ bias_e_origin + bias_e_origin:log_distance} sets
+#'   \code{bias_e_origin} to zero and keeps the \code{log_distance} term of
+#'   \code{mobility_formula}. A term that is also in \code{mobility_formula}
+#'   is an error, and so are \code{offset()} terms in this formula in
+#'   \code{target_scale = "mpd_counterfactual"} mode.
 #' @param model_family Count family: \code{"poisson"}, \code{"negbin"},
 #'   \code{"zip"}, or \code{"zinb"}.
 #' @param model_engine Fitting engine. \code{"bayesian"} uses the Bayesian
@@ -465,8 +479,12 @@ adjust_multilevel_bayes <- function(mpd_od_df,
   }
   .validate_multilevel_formula_random_effects(fit_df, fit_formula)
   bias_terms <- .resolve_multilevel_bias_terms(fit_formula_info, fit_formula)
+  zero_bias_variables <- bias_terms
   if (target_scale == "mpd_counterfactual") {
     .validate_multilevel_bias_terms_for_counterfactual(prediction_df, bias_terms)
+    zero_bias_variables <- .resolve_multilevel_zero_bias_variables(
+      fit_formula_info, fit_formula, fit_df, prediction_df, bias_terms
+    )
   }
   if (observation_model == "latent_two_level") {
     .validate_multilevel_bias_terms_for_counterfactual(prediction_df, bias_terms)
@@ -542,7 +560,7 @@ adjust_multilevel_bayes <- function(mpd_od_df,
     } else {
       bias_zero_df <- .counterfactual_multilevel_bias_data(
         prediction_df,
-        bias_terms = bias_terms
+        bias_terms = zero_bias_variables
       )
       lin_true <- .posterior_linpred_fixef(
         fit = fit,
@@ -983,8 +1001,12 @@ adjust_multilevel_bayes <- function(mpd_od_df,
   }
   .validate_multilevel_formula_random_effects(fit_df, fit_formula)
   bias_terms <- .resolve_multilevel_bias_terms(fit_formula_info, fit_formula)
+  zero_bias_variables <- bias_terms
   if (target_scale == "mpd_counterfactual") {
     .validate_multilevel_bias_terms_for_counterfactual(prediction_df, bias_terms)
+    zero_bias_variables <- .resolve_multilevel_zero_bias_variables(
+      fit_formula_info, fit_formula, fit_df, prediction_df, bias_terms
+    )
   }
 
   fit <- .fit_multilevel_frequentist(
@@ -1004,7 +1026,7 @@ adjust_multilevel_bayes <- function(mpd_od_df,
   } else {
     bias_zero_df <- .counterfactual_multilevel_bias_data(
       prediction_df,
-      bias_terms = bias_terms
+      bias_terms = zero_bias_variables
     )
     lin_true <- .predict_linpred_fixef_frequentist(fit, bias_zero_df)
     flow_adj <- exp(as.numeric(lin_true))
@@ -2150,6 +2172,163 @@ adjust_multilevel_bayes <- function(mpd_od_df,
   }
 
   invisible(TRUE)
+}
+
+# Variables that `target_scale = "mpd_counterfactual"` sets to zero to remove the bias terms.
+# With `mobility_formula` + `bias_formula`, these are the `bias_formula` variables that
+# `mobility_formula` does not use, so `bias_e_origin:log_distance` keeps `log_distance` in the
+# mobility terms. Stops when setting them to zero does not remove every bias term.
+.resolve_multilevel_zero_bias_variables <- function(formula_info,
+                                                    formula,
+                                                    fit_df,
+                                                    prediction_df,
+                                                    bias_terms) {
+  if (identical(formula_info$interface, "split")) {
+    bias_keys <- .split_bias_term_keys(formula_info)
+    zero_variables <- setdiff(formula_info$bias_variables, formula_info$mobility_variables)
+  } else if (identical(formula_info$interface, "combined") &&
+             length(formula_info$bias_variables) > 0L) {
+    bias_keys <- .combined_bias_term_keys(formula_info)
+    zero_variables <- formula_info$bias_variables
+  } else {
+    return(bias_terms)
+  }
+  if (length(bias_keys) == 0L) {
+    return(bias_terms)
+  }
+  if (!.multilevel_bias_zeroing_is_exact(
+    formula, fit_df, prediction_df, bias_keys, zero_variables
+  )) {
+    stop(
+      "`target_scale = 'mpd_counterfactual'` removes the bias terms by setting bias ",
+      "variables to zero, which does not remove these bias term(s): ",
+      paste0("`", bias_keys, "`", collapse = ", "),
+      ". This happens with transformed bias terms such as `poly()` or `log()`, with ",
+      "logical bias variables in a model without an intercept, and with bias variables ",
+      "that `mobility_formula` also uses on their own. Precompute each bias term as a ",
+      "numeric column that is zero when there is no bias, and use it in `bias_formula`."
+    )
+  }
+  zero_variables
+}
+
+# Split interface: the bias terms are the fixed-effect terms of `bias_formula`.
+.split_bias_term_keys <- function(formula_info) {
+  bias_fixed <- .multilevel_fixed_effect_formula(formula_info$bias_formula)
+  # `offset()` terms have no model-matrix column, so the counterfactual cannot remove them.
+  if (length(attr(stats::terms(bias_fixed), "offset")) > 0L) {
+    stop(
+      "`offset()` terms in `bias_formula` are not supported for ",
+      "`target_scale = 'mpd_counterfactual'` because the zero-bias counterfactual ",
+      "cannot remove them. Model the bias effect as an ordinary fixed effect instead."
+    )
+  }
+  bias_keys <- .formula_term_keys(stats::terms(bias_fixed))
+  shared <- intersect(bias_keys, .formula_term_keys(stats::terms(
+    .multilevel_fixed_effect_formula(formula_info$mobility_formula)
+  )))
+  if (length(shared) > 0L) {
+    stop(
+      "`bias_formula` term(s) are also in `mobility_formula`, so the model cannot ",
+      "separate their bias effect from their mobility effect: ",
+      paste(shared, collapse = ", "),
+      ". Use a separate bias variable."
+    )
+  }
+  bias_keys
+}
+
+# Combined interface: the bias terms are the fixed-effect terms of `formula` that use a
+# recognized bias variable.
+.combined_bias_term_keys <- function(formula_info) {
+  bias_variables <- formula_info$bias_variables
+  fterms <- stats::terms(.multilevel_fixed_effect_formula(formula_info$formula))
+  vars <- attr(fterms, "variables")
+  for (i in attr(fterms, "offset")) {
+    if (any(all.vars(vars[[i + 1L]]) %in% bias_variables)) {
+      stop(
+        "`offset()` terms in `formula` that use `bias_e_origin` are not supported for ",
+        "`target_scale = 'mpd_counterfactual'`. Model the bias effect as an ordinary ",
+        "fixed effect instead."
+      )
+    }
+  }
+  factors <- attr(fterms, "factors")
+  if (length(factors) == 0L) {
+    return(character())
+  }
+  uses_bias <- vapply(
+    rownames(factors),
+    function(e) any(all.vars(str2lang(e)) %in% bias_variables),
+    logical(1)
+  )
+  .formula_term_keys(fterms)[apply(factors > 0, 2L, function(used) any(uses_bias[used]))]
+}
+
+# The variables each term of a `terms` object is built from, so terms match even where
+# `terms()` writes an interaction in another order.
+.formula_term_keys <- function(terms) {
+  factors <- attr(terms, "factors")
+  if (length(factors) == 0L) {
+    return(character())
+  }
+  unname(apply(
+    factors > 0, 2L,
+    function(used) paste(sort(rownames(factors)[used]), collapse = ":")
+  ))
+}
+
+# One-sided formula of the fixed-effect terms and offsets, written as `terms()` writes them and
+# keeping the formula environment, so it evaluates exactly as in the fitted model.
+.multilevel_fixed_effect_formula <- function(formula) {
+  fterms <- stats::terms(formula)
+  labels <- attr(fterms, "term.labels")
+  random <- vapply(labels, function(label) {
+    expr <- str2lang(label)
+    is.call(expr) && as.character(expr[[1]]) %in% c("|", "||")
+  }, logical(1))
+  vars <- attr(fterms, "variables")
+  offsets <- vapply(
+    attr(fterms, "offset"),
+    function(i) paste(deparse(vars[[i + 1L]]), collapse = " "),
+    character(1)
+  )
+  rhs <- c(labels[!random], offsets)
+  stats::reformulate(
+    if (length(rhs) > 0L) rhs else "1",
+    intercept = attr(fterms, "intercept") == 1L,
+    env = environment(formula)
+  )
+}
+
+# TRUE when setting `zero_variables` to zero in `prediction_df` turns every fixed-effect
+# design column of the bias terms into zero, using the fitted data's `predvars` and factor
+# levels as prediction does. The other terms and offsets do not use these variables.
+.multilevel_bias_zeroing_is_exact <- function(formula,
+                                              fit_df,
+                                              prediction_df,
+                                              bias_term_keys,
+                                              zero_variables) {
+  if (length(zero_variables) == 0L) {
+    return(FALSE)
+  }
+  tryCatch(
+    {
+      fit_frame <- stats::model.frame(.multilevel_fixed_effect_formula(formula), fit_df)
+      fterms <- stats::terms(fit_frame)
+      term_keys <- .formula_term_keys(fterms)
+      zeroed <- stats::model.frame(
+        fterms,
+        .counterfactual_multilevel_bias_data(prediction_df, zero_variables),
+        na.action = stats::na.pass,
+        xlev = stats::.getXlevels(fterms, fit_frame)
+      )
+      x <- stats::model.matrix(fterms, zeroed)
+      bias_cols <- attr(x, "assign") %in% which(term_keys %in% bias_term_keys)
+      all(bias_term_keys %in% term_keys) && all(x[, bias_cols] == 0, na.rm = TRUE)
+    },
+    error = function(e) FALSE
+  )
 }
 
 .counterfactual_multilevel_bias_data <- function(data, bias_terms = "bias_e_origin") {

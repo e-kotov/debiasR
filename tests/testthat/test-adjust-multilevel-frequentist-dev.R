@@ -441,6 +441,140 @@ test_that("split bias formula validates zero-bias counterfactual variables", {
   )
 })
 
+# Independent reference for the zero-bias counterfactual: refit the full model with glm() and
+# predict from the first coefficients, which belong to the `mobility` design.
+glm_counterfactual <- function(res, formula, mobility, offset = 0) {
+  data <- attr(res, "model")$data
+  x <- stats::model.matrix(mobility, res)
+  b <- stats::coef(suppressWarnings(stats::glm(formula, family = stats::poisson(), data = data)))
+  as.numeric(exp(x %*% b[seq_len(ncol(x))] + offset))
+}
+
+fit_toy_counterfactual <- function(toy, ...) {
+  suppressWarnings(adjust_multilevel_bayes(
+    mpd_od_df = toy$mpd_od,
+    coverage_df = toy$coverage,
+    covariates_df = toy$covariates,
+    distance_df = toy$distance,
+    model_engine = "frequentist",
+    scenario = "s1",
+    random_intercept = "none",
+    target_scale = "mpd_counterfactual",
+    ...
+  ))
+}
+
+test_that("counterfactual sets only bias variables to zero, keeping mobility terms", {
+  toy <- make_multilevel_scenario_toy()
+
+  res <- fit_toy_counterfactual(
+    toy,
+    mobility_formula = ~ log_distance,
+    bias_formula = ~ bias_e_origin + bias_e_origin:log_distance
+  )
+  expect_equal(res$flow_adj, glm_counterfactual(
+    res, flow ~ log_distance + bias_e_origin + bias_e_origin:log_distance, ~ log_distance
+  ))
+
+  res <- fit_toy_counterfactual(
+    toy,
+    mobility_formula = ~ offset(log_distance),
+    bias_formula = ~ bias_e_origin + bias_e_origin:log_distance
+  )
+  expect_equal(res$flow_adj, glm_counterfactual(
+    res, flow ~ offset(log_distance) + bias_e_origin + bias_e_origin:log_distance, ~ 1,
+    offset = res$log_distance
+  ))
+
+  my_square <- function(x) x^2
+  for (formula in list(
+    flow ~ log_distance + I(bias_e_origin^2),
+    flow ~ log_distance + bias_e_origin + bias_e_origin:log1p(log_distance),
+    flow ~ log_distance + my_square(bias_e_origin)
+  )) {
+    res <- fit_toy_counterfactual(toy, formula = formula)
+    expect_equal(res$flow_adj, glm_counterfactual(res, formula, ~ log_distance))
+  }
+
+  # A bias factor level seen only in the prediction grid does not matter once it is zeroed.
+  grid_toy <- make_multilevel_scenario_toy(zero_filled = TRUE)
+  grid_toy$mpd_od$exposed <- c(rep(0:1, 4), 2)
+  res <- fit_toy_counterfactual(
+    grid_toy,
+    mobility_formula = ~ log_distance,
+    bias_formula = ~ factor(exposed),
+    prediction_scope = "complete_grid"
+  )
+  expect_equal(nrow(res), 9L)
+  expect_equal(res$flow_adj, glm_counterfactual(
+    res, flow ~ log_distance + factor(exposed), ~ log_distance
+  ))
+})
+
+test_that("counterfactual stops when zeroing bias variables cannot remove the bias terms", {
+  toy <- make_multilevel_scenario_toy()
+  logical_toy <- toy
+  logical_toy$mpd_od$exposed <- rep(c(TRUE, FALSE, TRUE), 3)
+  not_removed <- "does not remove these bias term"
+
+  expect_error(
+    fit_toy_counterfactual(toy, formula = flow ~ log_distance + poly(bias_e_origin, 2)),
+    not_removed
+  )
+  expect_error(
+    fit_toy_counterfactual(toy, formula = flow ~ log_distance + log(bias_e_origin)),
+    not_removed
+  )
+  expect_error(
+    fit_toy_counterfactual(toy, formula = flow ~ log_distance + I(1 - bias_e_origin + 0)),
+    not_removed
+  )
+  expect_error(
+    fit_toy_counterfactual(
+      toy,
+      mobility_formula = ~ log_distance,
+      bias_formula = ~ I(1 - coverage_rate_o)
+    ),
+    not_removed
+  )
+  expect_error(
+    fit_toy_counterfactual(
+      logical_toy,
+      mobility_formula = ~ 0 + log_distance,
+      bias_formula = ~ exposed
+    ),
+    not_removed
+  )
+  expect_error(
+    fit_toy_counterfactual(
+      toy,
+      mobility_formula = ~ rural_pct_o + log_distance,
+      bias_formula = ~ bias_e_origin + rural_pct_o
+    ),
+    "also in `mobility_formula`"
+  )
+  for (bias_formula in list(
+    ~ offset(rep(log(2), 9)),
+    ~ offset(log(bias_e_origin)) + bias_e_origin
+  )) {
+    expect_error(
+      fit_toy_counterfactual(
+        toy,
+        mobility_formula = ~ log_distance,
+        bias_formula = bias_formula
+      ),
+      "`offset\\(\\)` terms in `bias_formula`"
+    )
+  }
+  expect_error(
+    fit_toy_counterfactual(
+      toy,
+      formula = flow ~ log_distance + offset(bias_e_origin) + bias_e_origin
+    ),
+    "`offset\\(\\)` terms in `formula` that use `bias_e_origin`"
+  )
+})
+
 test_that("split formula works when no area covariates are required", {
   data(simulated_mpd.od)
   data(simulated_coverage)
