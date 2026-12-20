@@ -100,6 +100,10 @@
 #'   engines, which would ignore or fail to read the wrapper; write an
 #'   unstructured covariance as \code{(1 + log_distance | origin)} and
 #'   uncorrelated random effects as \code{(1 + log_distance || origin)}.
+#'   The frequentist engine accepts \pkg{lme4}'s \code{us()},
+#'   \code{diag()}, \code{cs()} and \code{ar1()} with the random-effect
+#'   term as the first argument; any other term with \code{|} inside a call
+#'   is an error.
 #' @param custom_formula Deprecated alias for \code{formula}.
 #' @param mobility_formula Optional one-sided formula for the conceptual
 #'   true-flow component, for example
@@ -113,12 +117,11 @@
 #'   \code{~ bias_e_origin + bias_e_origin:log_distance} sets
 #'   \code{bias_e_origin} to zero and keeps the \code{log_distance} term of
 #'   \code{mobility_formula}. Only numeric, integer, or logical variables
-#'   can be set to zero. A text or factor variable may modify one of them, as
-#'   in \code{~ bias_e_origin + bias_e_origin:mpd_source}, but is an error on
-#'   its own, and \code{observation_model = "latent_two_level"} accepts
-#'   numeric, integer, or logical variables only. In
-#'   \code{target_scale = "mpd_counterfactual"}
-#'   mode, a term that is also in \code{mobility_formula}, \code{offset()}
+#'   can be set to zero, and \code{observation_model = "latent_two_level"}
+#'   accepts only these. In \code{target_scale = "mpd_counterfactual"}
+#'   mode, a text or factor variable may modify one of them, as in
+#'   \code{~ bias_e_origin + bias_e_origin:mpd_source}, but is an error on
+#'   its own; a term that is also in \code{mobility_formula}, \code{offset()}
 #'   terms, and terms such as \code{-}, \code{0 +} or \code{1 +} that remove a
 #'   \code{mobility_formula} term or change its intercept are errors.
 #' @param model_family Count family: \code{"poisson"}, \code{"negbin"},
@@ -455,9 +458,6 @@ adjust_multilevel_bayes <- function(mpd_od_df,
       data = prediction_df,
       coverage_scale = coverage_scale
     )
-    if (target_scale == "true_flow") {
-      .validate_multilevel_true_flow_offsets(fit_formula)
-    }
     fit_formula <- .add_multilevel_offset(
       formula = fit_formula,
       offset_col = "log_observation_probability"
@@ -513,6 +513,9 @@ adjust_multilevel_bayes <- function(mpd_od_df,
     .validate_multilevel_bias_terms_for_counterfactual(prediction_df, zero_bias_variables)
   }
   .validate_multilevel_offsets(fit_formula, fit_df, prediction_df)
+  if (target_scale == "true_flow") {
+    .validate_multilevel_true_flow_offsets(fit_formula, prediction_df)
+  }
   if (observation_model == "latent_two_level") {
     .validate_multilevel_bias_terms_for_counterfactual(prediction_df, bias_terms)
   }
@@ -998,9 +1001,6 @@ adjust_multilevel_bayes <- function(mpd_od_df,
       data = prediction_df,
       coverage_scale = coverage_scale
     )
-    if (target_scale == "true_flow") {
-      .validate_multilevel_true_flow_offsets(fit_formula)
-    }
     fit_formula <- .add_multilevel_offset(
       formula = fit_formula,
       offset_col = "log_observation_probability"
@@ -1042,6 +1042,9 @@ adjust_multilevel_bayes <- function(mpd_od_df,
     .validate_multilevel_bias_terms_for_counterfactual(prediction_df, zero_bias_variables)
   }
   .validate_multilevel_offsets(fit_formula, fit_df, prediction_df)
+  if (target_scale == "true_flow") {
+    .validate_multilevel_true_flow_offsets(fit_formula, prediction_df)
+  }
 
   fit <- .fit_multilevel_frequentist(
     model_family = model_family,
@@ -2369,31 +2372,50 @@ adjust_multilevel_bayes <- function(mpd_od_df,
   )
 }
 
-# TRUE for a random-effect term: one with `x | g` or `x || g` anywhere in it, as
+# TRUE for a random-effect term: one with a `x | g` or `x || g` call anywhere in it, as
 # `.formula_random_effect_calls()` finds them, including inside a covariance-structure
 # wrapper such as lme4's `diag(x | g)`. The fitter keeps such terms out of the fixed-effect
 # design.
 .is_random_effect_term <- function(expr) {
-  any(c("|", "||") %in% all.names(expr))
+  length(.formula_random_effect_calls(call("~", expr))) > 0L
 }
 
-# Stops for a random-effect term in a covariance-structure wrapper such as `diag(x | g)`
-# unless the fitting engine supports it. rstanarm and lme4 before 2.0-1 fit an unstructured
-# covariance instead, and brms cannot parse the term.
+# Stops for a random-effect term inside another call, such as the covariance-structure
+# wrapper `diag(x | g)`, unless the fitting engine fits what the term asks for. rstanarm and
+# lme4 before 2.0-1 fit an unstructured covariance instead, and brms cannot parse the term.
+# lme4 fits the requested covariance for its own wrappers with the term as first argument,
+# and an unstructured one for `diag(hom = TRUE, x | g)`.
 .validate_multilevel_covariance_wrappers <- function(formula, supported) {
   labels <- attr(stats::terms(formula), "term.labels")
-  wrapped <- labels[vapply(labels, function(label) {
-    expr <- str2lang(label)
-    .is_random_effect_term(expr) && !deparse(expr[[1]])[1] %in% c("|", "||")
-  }, logical(1))]
-  if (length(wrapped) > 0L && !isTRUE(supported)) {
+  exprs <- lapply(labels, str2lang)
+  is_bar <- function(expr, bars) is.call(expr) && deparse(expr[[1]])[1] %in% bars
+  wrapped <- vapply(
+    exprs, function(expr) .is_random_effect_term(expr) && !is_bar(expr, c("|", "||")),
+    logical(1)
+  )
+  unread <- wrapped
+  unread[wrapped] <- !vapply(exprs[wrapped], function(expr) {
+    is_bar(expr, c("us", "diag", "cs", "ar1")) && is_bar(expr[[2]], "|") &&
+      (is.null(names(expr)) || !nzchar(names(expr)[2]))
+  }, logical(1))
+  if (any(wrapped) && !isTRUE(supported)) {
     stop(
       "Covariance-structure wrappers around random-effect terms are not supported by ",
       "this fitting engine, which would ignore or fail to read them: ",
-      paste0("`", wrapped, "`", collapse = ", "),
+      paste0("`", labels[wrapped], "`", collapse = ", "),
       ". Write an unstructured covariance as `(1 + x | g)` and uncorrelated random ",
       "effects as `(1 + x || g)`. The wrappers need ",
       "`model_engine = 'frequentist'` with lme4 2.0-1 or newer."
+    )
+  }
+  if (any(unread)) {
+    stop(
+      "A term with `|` inside another call is read as a random-effect term, and lme4 ",
+      "fits the requested covariance only for `us()`, `diag()`, `cs()` or `ar1()` with ",
+      "the random-effect term as the first argument, as in ",
+      "`diag(1 + x | g, hom = TRUE)`: ",
+      paste0("`", labels[unread], "`", collapse = ", "),
+      ". Precompute a logical `|` as a column."
     )
   }
   invisible(TRUE)
@@ -2432,17 +2454,17 @@ adjust_multilevel_bayes <- function(mpd_od_df,
   invisible(TRUE)
 }
 
-# The true-flow prediction sets the coverage offset column to zero, which would also remove
-# a user `offset()` term on that column.
-.validate_multilevel_true_flow_offsets <- function(formula) {
-  fterms <- stats::terms(formula)
-  vars <- attr(fterms, "variables")
-  shared <- vapply(
-    attr(fterms, "offset"),
-    function(i) "log_observation_probability" %in% all.vars(vars[[i + 1L]]),
-    logical(1)
-  )
-  if (any(shared)) {
+# The true-flow prediction sets the coverage offset column to zero. Stops when that changes
+# the `offset()` terms by more than the coverage offset, as it does for a user term on that
+# column.
+.validate_multilevel_true_flow_offsets <- function(formula, prediction_df) {
+  true_pred_df <- prediction_df
+  true_pred_df$log_observation_probability <- 0
+  if (!isTRUE(all.equal(
+    .multilevel_formula_offset(formula, true_pred_df) +
+      prediction_df$log_observation_probability,
+    .multilevel_formula_offset(formula, prediction_df)
+  ))) {
     stop(
       "`offset()` terms must not use `log_observation_probability` with ",
       "`target_scale = 'true_flow'`. The model adds that column as its coverage offset ",

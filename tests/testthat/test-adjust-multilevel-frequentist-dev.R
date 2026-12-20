@@ -639,6 +639,9 @@ test_that("counterfactual treats lme4 covariance wrappers as random-effect terms
   )
   expect_equal(attr(stats::terms(fixed), "term.labels"), "x")
   expect_equal(all.vars(fixed), c("x", "z"))
+  # A logical `|` that is not written as a bar stays a fixed-effect term, as in the fit.
+  fixed <- debiasR:::.multilevel_fixed_effect_formula(flow ~ I(x * base::`|`(x > 0, FALSE)))
+  expect_length(attr(stats::terms(fixed), "term.labels"), 1L)
 
   # lme4 2.0-1 stops on the `cs()` and `ar1()` fits of this toy.
   testthat::skip_if_not_installed("lme4", minimum_version = "2.1-0")
@@ -693,6 +696,20 @@ test_that("counterfactual treats lme4 covariance wrappers as random-effect terms
     formula = flow ~ log_distance + bias_e_origin + cs(1 + bias_e_origin | destination)
   )
   expect_mobility_flow(res, "bias_e_origin")
+
+  # lme4 fits an unstructured covariance when the random-effect term is not the first
+  # argument, and reads any other call around a bar as a random-effect term.
+  for (random in c(
+    "diag(hom = TRUE, 1 + log_distance | origin)",
+    "ifelse(log_distance > 1 | bias_e_origin > 0, 1, 0)"
+  )) {
+    expect_error(
+      fit(formula = stats::reformulate(
+        c("log_distance", "(1 | origin:mpd_source)", random), response = "flow"
+      )),
+      "random-effect term as the first argument"
+    )
+  }
 
   # A wrapped random effect does not hide a bias term that zeroing cannot remove.
   expect_error(
@@ -760,9 +777,22 @@ test_that("formulas the fitting engine would not honour are errors before fittin
     )
   }
   expect_true(debiasR:::.validate_multilevel_covariance_wrappers(
-    flow ~ x + (1 | g) + (0 + x || g) + offset(z),
+    flow ~ x + (1 | g) + (0 + x || g) + offset(z) + I(x * base::`|`(x > 0, FALSE)),
     supported = FALSE
   ))
+  expect_true(debiasR:::.validate_multilevel_covariance_wrappers(
+    flow ~ x + (1 | g) + diag(1 + x | h, hom = TRUE) + ar1(0 + x | k),
+    supported = TRUE
+  ))
+  for (unread in list(
+    flow ~ x + diag(hom = TRUE, 1 + x | g),
+    flow ~ x + (1 | g) + ifelse(x > 1 | z > 0, 1, 0)
+  )) {
+    expect_error(
+      debiasR:::.validate_multilevel_covariance_wrappers(unread, supported = TRUE),
+      "random-effect term as the first argument"
+    )
+  }
 
   # Prediction evaluates offsets again on the prediction rows, where an offset centred on
   # the rows present no longer has its fitted values.
@@ -804,13 +834,15 @@ test_that("formulas the fitting engine would not honour are errors before fittin
     )
   }
   for (engine in c("frequentist", "bayesian")) {
-    expect_error(
-      true_flow(
-        model_engine = engine,
-        mobility_formula = ~ offset(2 * log_observation_probability)
-      ),
-      "would be removed along with it"
-    )
+    for (mobility_formula in list(
+      ~ offset(2 * log_observation_probability),
+      ~ offset(2 * get("log_observation_probability"))
+    )) {
+      expect_error(
+        true_flow(model_engine = engine, mobility_formula = mobility_formula),
+        "would be removed along with it"
+      )
+    }
   }
   res <- true_flow(
     model_engine = "frequentist",

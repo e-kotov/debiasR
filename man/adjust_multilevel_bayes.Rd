@@ -127,7 +127,11 @@ Random-effect terms in a covariance-structure wrapper, such as
 \code{diag(1 + log_distance | origin)}, are an error with the Bayesian
 engines, which would ignore or fail to read the wrapper; write an
 unstructured covariance as \code{(1 + log_distance | origin)} and
-uncorrelated random effects as \code{(1 + log_distance || origin)}.}
+uncorrelated random effects as \code{(1 + log_distance || origin)}.
+The frequentist engine accepts \pkg{lme4}'s \code{us()},
+\code{diag()}, \code{cs()} and \code{ar1()} with the random-effect
+term as the first argument; any other term with \code{|} inside a call
+is an error.}
 
 \item{custom_formula}{Deprecated alias for \code{formula}.}
 
@@ -144,12 +148,11 @@ removes the terms of this formula, not the variables they use:
 \code{~ bias_e_origin + bias_e_origin:log_distance} sets
 \code{bias_e_origin} to zero and keeps the \code{log_distance} term of
 \code{mobility_formula}. Only numeric, integer, or logical variables
-can be set to zero. A text or factor variable may modify one of them, as
-in \code{~ bias_e_origin + bias_e_origin:mpd_source}, but is an error on
-its own, and \code{observation_model = "latent_two_level"} accepts
-numeric, integer, or logical variables only. In
-\code{target_scale = "mpd_counterfactual"}
-mode, a term that is also in \code{mobility_formula}, \code{offset()}
+can be set to zero, and \code{observation_model = "latent_two_level"}
+accepts only these. In \code{target_scale = "mpd_counterfactual"}
+mode, a text or factor variable may modify one of them, as in
+\code{~ bias_e_origin + bias_e_origin:mpd_source}, but is an error on
+its own; a term that is also in \code{mobility_formula}, \code{offset()}
 terms, and terms such as \code{-}, \code{0 +} or \code{1 +} that remove a
 \code{mobility_formula} term or change its intercept are errors.}
 
