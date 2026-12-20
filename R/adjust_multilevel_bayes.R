@@ -90,7 +90,8 @@
 #'   again on the prediction rows; a term, \code{offset()} or not, that is
 #'   not a bias term and still changes when the counterfactual sets the bias
 #'   variables to zero is an error. A term that depends on
-#'   which rows are present, such as \code{offset(scale(x))}, is an error
+#'   which rows are present, such as \code{I(x - mean(x))} or
+#'   \code{offset(scale(x))}, is an error
 #'   when that changes
 #'   its value for the fitted rows, as with
 #'   \code{prediction_scope = "complete_grid"}; precompute it as a column.
@@ -518,7 +519,7 @@ adjust_multilevel_bayes <- function(mpd_od_df,
     )
     .validate_multilevel_bias_terms_for_counterfactual(prediction_df, zero_bias_variables)
   }
-  .validate_multilevel_offsets(fit_formula, fit_df, prediction_df)
+  .validate_multilevel_prediction_terms(fit_formula, fit_df, prediction_df)
   if (target_scale == "true_flow") {
     .validate_multilevel_true_flow_offsets(user_formula, prediction_df)
   }
@@ -1048,7 +1049,7 @@ adjust_multilevel_bayes <- function(mpd_od_df,
     )
     .validate_multilevel_bias_terms_for_counterfactual(prediction_df, zero_bias_variables)
   }
-  .validate_multilevel_offsets(fit_formula, fit_df, prediction_df)
+  .validate_multilevel_prediction_terms(fit_formula, fit_df, prediction_df)
   if (target_scale == "true_flow") {
     .validate_multilevel_true_flow_offsets(user_formula, prediction_df)
   }
@@ -2401,11 +2402,11 @@ adjust_multilevel_bayes <- function(mpd_od_df,
   exprs <- lapply(labels, str2lang)
   in_formula <- .formula_random_effect_terms(formula)
   in_terms <- unlist(lapply(exprs, function(expr) .formula_random_effect_terms(call("~", expr))))
-  if (!setequal(in_formula, in_terms)) {
+  if (!identical(sort(in_formula), sort(as.character(in_terms)))) {
     stop(
       "Random-effect terms must be added as whole terms. The fitting engine would still ",
       "fit one that the formula removes with `-` or combines with another term: ",
-      paste0("`", setdiff(in_formula, in_terms), "`", collapse = ", "), "."
+      paste0("`", unique(in_formula), "`", collapse = ", "), "."
     )
   }
   is_bar <- function(expr, bars) is.call(expr) && deparse(expr[[1]])[1] %in% bars
@@ -2453,24 +2454,36 @@ adjust_multilevel_bayes <- function(mpd_od_df,
   if (length(offsets) == 0L) NULL else Reduce(`+`, offsets, numeric(nrow(data)))
 }
 
-# Prediction evaluates `offset()` terms again on the prediction rows. Stops when that gives
-# the fitted rows other values than the fit used, as `offset(scale(x))` does when the
-# prediction rows are not the fitted rows. The values are compared exactly: offsets are on
-# the log scale, where a relative tolerance would pass a large error.
-.validate_multilevel_offsets <- function(formula, fit_df, prediction_df) {
+# Prediction evaluates the fixed-effect terms and `offset()` terms again on the prediction
+# rows, with the fitted centre or basis of terms such as `scale()` and `poly()`. Stops when
+# that gives the fitted rows other values than it gives on the fitting rows alone, as
+# `I(x - mean(x))` and `offset(scale(x))` do when the prediction rows are not the fitted
+# rows. The values are compared exactly: a tolerance would pass a large error next to a
+# large constant.
+.validate_multilevel_prediction_terms <- function(formula, fit_df, prediction_df) {
   fit_rows <- if (nrow(fit_df) == nrow(prediction_df)) {
     seq_len(nrow(prediction_df))
   } else {
     which(prediction_df$mpd_observed)
   }
-  if (!identical(
-    .multilevel_formula_offset(formula, fit_df),
-    .multilevel_formula_offset(formula, prediction_df)[fit_rows]
-  )) {
+  fit_terms <- stats::terms(stats::model.frame(
+    .multilevel_fixed_effect_formula(formula), fit_df,
+    na.action = stats::na.pass
+  ))
+  values <- function(data, rows) {
+    lapply(stats::model.frame(fit_terms, data, na.action = stats::na.pass), function(x) {
+      if (is.factor(x)) x <- as.character(x)
+      x <- if (is.matrix(x)) x[rows, , drop = FALSE] else x[rows]
+      attributes(x) <- if (is.matrix(x)) list(dim = dim(x)) else NULL
+      x
+    })
+  }
+  if (!identical(values(fit_df, seq_len(nrow(fit_df))), values(prediction_df, fit_rows))) {
     stop(
-      "`offset()` terms must give the fitted rows the values they had in the fit when ",
-      "prediction evaluates them again on the prediction rows. Precompute terms that ",
-      "depend on which rows are present, such as `offset(scale(x))`, as a column."
+      "Fixed-effect and `offset()` terms must give the fitted rows the values they had in ",
+      "the fit when prediction evaluates them again on the prediction rows. Precompute ",
+      "terms that depend on which rows are present, such as `I(x - mean(x))` or ",
+      "`offset(scale(x))`, as a column."
     )
   }
   invisible(TRUE)

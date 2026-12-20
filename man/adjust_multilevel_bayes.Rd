@@ -118,7 +118,8 @@ terms that use it are an error. Use \code{mobility_formula} +
 again on the prediction rows; a term, \code{offset()} or not, that is
 not a bias term and still changes when the counterfactual sets the bias
 variables to zero is an error. A term that depends on
-which rows are present, such as \code{offset(scale(x))}, is an error
+which rows are present, such as \code{I(x - mean(x))} or
+\code{offset(scale(x))}, is an error
 when that changes
 its value for the fitted rows, as with
 \code{prediction_scope = "complete_grid"}; precompute it as a column.

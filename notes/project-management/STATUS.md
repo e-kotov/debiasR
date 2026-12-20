@@ -163,8 +163,9 @@ Last updated: 2026-12-20
   Covariance-structure wrappers such as `diag(x | g)` are an error with the
   Bayesian engines; with lme4 only `diag(x | g)` and `diag(x | g, hom = TRUE)`
   forms are accepted. `offset()` terms are an error with
-  `latent_two_level`, on `log_observation_probability` in true-flow mode, and
-  when they change for the fitted rows on the prediction rows.
+  `latent_two_level` and on `log_observation_probability` in true-flow mode.
+  Fixed-effect and `offset()` terms that change for the fitted rows on the
+  prediction rows, such as `I(x - mean(x))` on a complete grid, are an error.
 - Enhancement issue #18 records the genuinely latent two-level Bayesian model,
   where `F_true_ij` is estimated explicitly rather than recovered only through
   a zero-bias counterfactual prediction. The current branch includes a first

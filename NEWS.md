@@ -38,9 +38,11 @@
   which lme4 fits another covariance, random-effect terms that the formula
   removes with `-` (the engines still fit them), mobility or `offset()` terms
   that change when the counterfactual sets the bias variables to zero,
-  `offset()` terms that get other values for
-  the fitted rows when they are evaluated again on the prediction rows, such
-  as `offset(scale(x))` with `prediction_scope = "complete_grid"`, `offset()`
+  fixed-effect or `offset()` terms that
+  get other values for the fitted rows when they are evaluated again on the
+  prediction rows, such as `I(x - mean(x))` or `offset(scale(x))` with
+  `prediction_scope = "complete_grid"` (`scale(x)` and `poly(x, 2)` as terms
+  keep their fitted centre and basis and are accepted), `offset()`
   terms on `log_observation_probability` with `target_scale = "true_flow"`
   (the true-flow prediction sets that column to zero), and `offset()` terms
   with `observation_model = "latent_two_level"`.

@@ -799,7 +799,11 @@ test_that("formulas the fitting engine would not honour are errors before fittin
     )
   }
   # The fitting engine still fits a random-effect term that the formula removes with `-`.
-  for (removed in list(flow ~ x - (1 | g), flow ~ x + (1 | h) - diag(1 + x | g))) {
+  for (removed in list(
+    flow ~ x - (1 | g),
+    flow ~ x + (1 | h) - diag(1 + x | g),
+    flow ~ x - (1 + x | g) + diag(1 + x | g)
+  )) {
     for (supported in c(TRUE, FALSE)) {
       expect_error(
         debiasR:::.validate_multilevel_covariance_wrappers(removed, supported = supported),
@@ -814,7 +818,8 @@ test_that("formulas the fitting engine would not honour are errors before fittin
     for (mobility_formula in list(
       ~ offset(scale(log_distance)),
       ~ offset(log_distance - mean(log_distance)),
-      ~ offset(1e8 + log_distance - mean(log_distance))
+      ~ offset(1e8 + log_distance - mean(log_distance)),
+      ~ I(log_distance - mean(log_distance))
     )) {
       expect_error(
         fit(
@@ -852,13 +857,21 @@ test_that("formulas the fitting engine would not honour are errors before fittin
     bias_formula = ~ bias_e_origin:mpd_source
   )
   expect_equal(res$flow_adj, exp(stats::coef(attr(res, "model"))[[1]]) * 3:38)
+  # `scale()` and `poly()` terms keep their fitted centre and basis in the prediction.
+  res <- fit(
+    toy_data = grid_toy,
+    model_engine = "frequentist",
+    prediction_scope = "complete_grid",
+    formula = flow ~ scale(log_distance) + poly(rural_pct_o, 2)
+  )
+  expect_equal(res$flow_adj[res$mpd_observed], as.numeric(stats::fitted(attr(res, "model"))))
   # With the fitted rows as the prediction rows, such an offset is the fitted one.
   res <- fit(model_engine = "frequentist", formula = flow ~ offset(scale(log_distance)))
   expect_equal(res$flow_adj, as.numeric(stats::fitted(attr(res, "model"))))
   rows <- data.frame(
     x = 1:6, z = c(2, 9, 4, 7, 1, 3), mpd_observed = rep(c(TRUE, FALSE), c(4, 2))
   )
-  expect_true(debiasR:::.validate_multilevel_offsets(
+  expect_true(debiasR:::.validate_multilevel_prediction_terms(
     flow ~ x + offset(log(z)) + offset(z / 2) + (1 | g), rows[1:4, ], rows
   ))
 
