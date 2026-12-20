@@ -16,9 +16,10 @@
 #' median. The bias terms are removed by setting bias variables to zero: the
 #' \code{bias_formula} variables that \code{mobility_formula} does not use, or
 #' \code{bias_e_origin} in \code{formula}. Bias terms that this does not
-#' remove, such as \code{poly(bias_e_origin, 2)} or \code{log(bias_e_origin)},
-#' are an error; precompute them as a numeric column that is zero when there is
-#' no bias.
+#' remove under the fitted coding, such as \code{poly(bias_e_origin, 2)},
+#' \code{log(bias_e_origin)} or a factor whose reference level is not zero, are
+#' an error; precompute them as a numeric column that is zero when there is no
+#' bias.
 #'
 #' In \code{target_scale = "true_flow"} mode, coverage is treated as an
 #' observation-process offset. The fitted model is
@@ -98,9 +99,10 @@
 #'   removes the terms of this formula, not the variables they use:
 #'   \code{~ bias_e_origin + bias_e_origin:log_distance} sets
 #'   \code{bias_e_origin} to zero and keeps the \code{log_distance} term of
-#'   \code{mobility_formula}. A term that is also in \code{mobility_formula}
-#'   is an error, and so are \code{offset()} terms in this formula in
-#'   \code{target_scale = "mpd_counterfactual"} mode.
+#'   \code{mobility_formula}. In \code{target_scale = "mpd_counterfactual"}
+#'   mode, a term that is also in \code{mobility_formula}, \code{offset()}
+#'   terms, and \code{-} or \code{0 +} that remove a \code{mobility_formula}
+#'   term or the intercept are errors.
 #' @param model_family Count family: \code{"poisson"}, \code{"negbin"},
 #'   \code{"zip"}, or \code{"zinb"}.
 #' @param model_engine Fitting engine. \code{"bayesian"} uses the Bayesian
@@ -2185,18 +2187,24 @@ adjust_multilevel_bayes <- function(mpd_od_df,
                                                     bias_terms) {
   if (identical(formula_info$interface, "split")) {
     bias_labels <- .split_bias_term_labels(formula_info)
-    # The two formulas are joined as text, so `-` in `bias_formula` can remove mobility terms.
+    # The two formulas are joined as text, so `-` or `0 +` in `bias_formula` can remove
+    # mobility terms or the intercept.
+    mobility_terms <- stats::terms(formula_info$mobility_formula)
+    fit_terms <- stats::terms(formula)
     lost <- setdiff(
       .formula_term_keys(stats::terms(
         .multilevel_fixed_effect_formula(formula_info$mobility_formula)
       )),
       .formula_term_keys(stats::terms(.multilevel_fixed_effect_formula(formula)))
     )
+    if (attr(mobility_terms, "intercept") == 1L && attr(fit_terms, "intercept") == 0L) {
+      lost <- c("(Intercept)", lost)
+    }
     if (length(lost) > 0L) {
       stop(
         "`bias_formula` removes `mobility_formula` term(s) from the fitted model: ",
         paste(lost, collapse = ", "),
-        ". Write `bias_formula` without `-`, for example ",
+        ". Write `bias_formula` without `-` or `0 +`, for example ",
         "`~ bias_e_origin + bias_e_origin:log_distance`."
       )
     }
@@ -2321,9 +2329,10 @@ adjust_multilevel_bayes <- function(mpd_od_df,
 
 # TRUE when setting `zero_variables` to zero in `prediction_df` turns every design column of
 # the bias terms into a finite zero on the rows the other terms can predict. The design is the
-# fixed-effect design of `formula`, with the contrasts, `predvars` and factor levels that the
-# fitting rows give it. When that design cannot be evaluated outside its engine (for example
-# a brms `s()` smooth), the bias terms are checked on their own instead. The other terms and
+# fixed-effect design of `formula` as the fitter builds it: expressions such as `scale()` are
+# evaluated on all fitting rows, then incomplete rows are dropped, and factor levels and
+# contrasts come from the rows that remain. Terms that cannot be evaluated outside their
+# engine (for example a brms `s()` smooth) are left out of the check. The other terms and
 # offsets do not use these variables, so they are unchanged.
 .multilevel_bias_zeroing_is_exact <- function(bias_labels,
                                               formula,
@@ -2333,37 +2342,53 @@ adjust_multilevel_bayes <- function(mpd_od_df,
   if (length(zero_variables) == 0L) {
     return(FALSE)
   }
-  bias_formula <- stats::reformulate(
-    bias_labels,
-    intercept = attr(stats::terms(formula), "intercept") == 1L,
-    env = environment(formula)
-  )
-  bias_keys <- .formula_term_keys(stats::terms(bias_formula))
-  fit_df <- fit_df[.multilevel_fit_rows(formula, fit_df), , drop = FALSE]
-  fit_frame <- tryCatch(
-    stats::model.frame(
-      .multilevel_fixed_effect_formula(formula),
-      fit_df,
-      drop.unused.levels = TRUE
-    ),
-    error = function(e) NULL
-  )
-  if (is.null(fit_frame)) {
-    fit_frame <- tryCatch(
-      stats::model.frame(bias_formula, fit_df, drop.unused.levels = TRUE),
-      error = function(e) NULL
+  env <- environment(formula)
+  intercept <- attr(stats::terms(formula), "intercept") == 1L
+  bias_keys <- .formula_term_keys(stats::terms(
+    stats::reformulate(bias_labels, intercept = intercept, env = env)
+  ))
+  fixed_terms <- stats::terms(.multilevel_fixed_effect_formula(formula))
+  vars <- attr(fixed_terms, "variables")
+  parts <- c(
+    attr(fixed_terms, "term.labels"),
+    vapply(
+      attr(fixed_terms, "offset"),
+      function(i) paste(deparse(vars[[i + 1L]]), collapse = " "),
+      character(1)
     )
-  }
-  if (is.null(fit_frame)) {
-    return(FALSE)
-  }
-  fterms <- stats::terms(fit_frame)
-  term_keys <- .formula_term_keys(fterms)
-  if (!all(bias_keys %in% term_keys)) {
+  )
+  evaluates <- vapply(parts, function(part) {
+    !is.null(tryCatch(
+      stats::model.frame(stats::reformulate(part, env = env), fit_df, na.action = stats::na.pass),
+      error = function(e) NULL
+    ))
+  }, logical(1))
+  if (!any(evaluates)) {
     return(FALSE)
   }
   tryCatch(
     {
+      fit_frame <- stats::model.frame(
+        stats::reformulate(parts[evaluates], intercept = intercept, env = env),
+        fit_df,
+        na.action = stats::na.pass
+      )
+      fterms <- stats::terms(fit_frame)
+      term_keys <- .formula_term_keys(fterms)
+      if (!all(bias_keys %in% term_keys)) {
+        return(FALSE)
+      }
+      fit_frame <- fit_frame[
+        .multilevel_fit_rows(formula, fit_df) & stats::complete.cases(fit_frame), ,
+        drop = FALSE
+      ]
+      for (name in names(fit_frame)) {
+        x <- fit_frame[[name]]
+        if (is.factor(x) && length(unique(x[!is.na(x)])) < nlevels(x)) {
+          fit_frame[[name]] <- x[, drop = TRUE]
+        }
+      }
+      attr(fit_frame, "terms") <- fterms
       # Prediction rebuilds factors from their levels, so reuse the fitted contrasts.
       contrasts <- attr(stats::model.matrix(fterms, fit_frame), "contrasts")
       zeroed <- stats::model.frame(

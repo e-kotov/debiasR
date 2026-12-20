@@ -539,6 +539,23 @@ test_that("counterfactual sets only bias variables to zero, keeping mobility ter
   b <- lme4::fixef(attr(res, "model"))
   expect_equal(res$flow_adj, as.numeric(exp(b[[1]] + b[["log_distance"]] * res$log_distance)))
 
+  # `scale()` is centred on all fitting rows, as in the fit, before log(eligible) drops row 1:
+  # here zero is the centre, so zeroing removes the bias term.
+  scale_toy <- level_toy
+  scale_toy$mpd_od$exposed <- c(8, -2, 0, -2, 0, -2, 0, -2, 0)
+  res <- fit_toy_counterfactual(
+    scale_toy,
+    mobility_formula = ~ log(eligible),
+    bias_formula = ~ scale(exposed)
+  )
+  data <- attr(res, "model")$data
+  b <- stats::coef(suppressWarnings(stats::glm(
+    flow ~ log(eligible) + scale(exposed),
+    family = stats::poisson(),
+    data = data
+  )))
+  expect_equal(res$flow_adj[-1], as.numeric(exp(b[[1]] + b[[2]] * log(data$eligible[-1]))))
+
   # Logical bias variables keep the fitted contrast coding: with one baseline per origin
   # and no intercept, `exposed = FALSE` is still the reference.
   exposed_toy <- toy
@@ -627,13 +644,30 @@ test_that("counterfactual stops when zeroing bias variables cannot remove the bi
     ),
     "also in `mobility_formula`"
   )
+  for (bias_formula in list(
+    ~ bias_e_origin * log_distance - log_distance,
+    ~ 0 + bias_e_origin
+  )) {
+    expect_error(
+      fit_toy_counterfactual(
+        toy,
+        mobility_formula = ~ log_distance,
+        bias_formula = bias_formula
+      ),
+      "removes `mobility_formula` term"
+    )
+  }
+  # Centred on all fitting rows, zero is no longer the centre of `scale(exposed)`.
+  scale_toy <- toy
+  scale_toy$mpd_od$eligible <- c(-1, 1, 1, 4, 4, 4, 9, 9, 9)
+  scale_toy$mpd_od$exposed <- c(8, -1, 1, -1, 1, -1, 1, -1, 1)
   expect_error(
     fit_toy_counterfactual(
-      toy,
-      mobility_formula = ~ log_distance,
-      bias_formula = ~ bias_e_origin * log_distance - log_distance
+      scale_toy,
+      mobility_formula = ~ log(eligible),
+      bias_formula = ~ scale(exposed)
     ),
-    "removes `mobility_formula` term"
+    not_removed
   )
   for (bias_formula in list(
     ~ offset(rep(log(2), 9)),

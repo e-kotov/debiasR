@@ -130,9 +130,10 @@ formula must be numeric, integer, or logical. The adjusted counterfactual
 removes the terms of this formula, not the variables they use:
 \code{~ bias_e_origin + bias_e_origin:log_distance} sets
 \code{bias_e_origin} to zero and keeps the \code{log_distance} term of
-\code{mobility_formula}. A term that is also in \code{mobility_formula}
-is an error, and so are \code{offset()} terms in this formula in
-\code{target_scale = "mpd_counterfactual"} mode.}
+\code{mobility_formula}. In \code{target_scale = "mpd_counterfactual"}
+mode, a term that is also in \code{mobility_formula}, \code{offset()}
+terms, and \code{-} or \code{0 +} that remove a \code{mobility_formula}
+term or the intercept are errors.}
 
 \item{model_family}{Count family: \code{"poisson"}, \code{"negbin"},
 \code{"zip"}, or \code{"zinb"}.}
@@ -267,9 +268,10 @@ the bias terms removed, then summarizes draw-level adjusted flows by mean or
 median. The bias terms are removed by setting bias variables to zero: the
 \code{bias_formula} variables that \code{mobility_formula} does not use, or
 \code{bias_e_origin} in \code{formula}. Bias terms that this does not
-remove, such as \code{poly(bias_e_origin, 2)} or \code{log(bias_e_origin)},
-are an error; precompute them as a numeric column that is zero when there is
-no bias.
+remove under the fitted coding, such as \code{poly(bias_e_origin, 2)},
+\code{log(bias_e_origin)} or a factor whose reference level is not zero, are
+an error; precompute them as a numeric column that is zero when there is no
+bias.
 
 In \code{target_scale = "true_flow"} mode, coverage is treated as an
 observation-process offset. The fitted model is
