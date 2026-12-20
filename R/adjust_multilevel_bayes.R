@@ -2331,9 +2331,9 @@ adjust_multilevel_bayes <- function(mpd_od_df,
 # the bias terms into a finite zero, except where it is missing along with the other terms.
 # The design is the fixed-effect design of `formula` as the fitter builds it: expressions
 # such as `scale()` are evaluated on all fitting rows, then incomplete rows are dropped, and
-# factor levels and contrasts come from the rows that remain. Terms that cannot be evaluated outside their
-# engine (for example a brms `s()` smooth) are left out of the check. The other terms and
-# offsets do not use these variables, so they are unchanged.
+# factor levels and contrasts come from the rows that remain. Terms that cannot be
+# evaluated outside their engine (for example a brms `s()` smooth) are left out of the
+# check. The other terms and offsets do not use these variables, so they are unchanged.
 .multilevel_bias_zeroing_is_exact <- function(bias_labels,
                                               formula,
                                               fit_df,
