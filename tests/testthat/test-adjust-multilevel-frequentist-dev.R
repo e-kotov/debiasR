@@ -828,20 +828,22 @@ test_that("formulas the fitting engine would not honour are errors before fittin
       )
     }
   }
-  # The counterfactual sets the bias variables to zero, here `exposure`, which the mobility
-  # offset reads without naming it.
+  # The counterfactual sets the bias variables to zero, here `exposure`, which a mobility
+  # term or offset reads without naming it.
   exposure_toy <- toy
   exposure_toy$mpd_od$exposure <- 3:38
   for (engine in c("frequentist", "bayesian")) {
-    expect_error(
-      fit(
-        toy_data = exposure_toy,
-        model_engine = engine,
-        mobility_formula = ~ offset(log(get("exposure"))),
-        bias_formula = ~ bias_e_origin:exposure:mpd_source
-      ),
-      "must not change when the counterfactual"
-    )
+    for (mobility_formula in list(~ offset(log(get("exposure"))), ~ log(get("exposure")))) {
+      expect_error(
+        fit(
+          toy_data = exposure_toy,
+          model_engine = engine,
+          mobility_formula = mobility_formula,
+          bias_formula = ~ bias_e_origin + bias_e_origin:exposure
+        ),
+        "changes another term or an `offset\\(\\)` term"
+      )
+    }
   }
   res <- fit(
     toy_data = exposure_toy,

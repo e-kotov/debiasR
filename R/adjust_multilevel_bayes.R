@@ -87,8 +87,9 @@
 #'   terms that use it are an error. Use \code{mobility_formula} +
 #'   \code{bias_formula} for other or precomputed bias variables.
 #'   \code{offset()} terms are kept in the adjusted flows and are evaluated
-#'   again on the prediction rows; a term that changes when the counterfactual
-#'   sets the bias variables to zero is an error. A term that depends on
+#'   again on the prediction rows; a term, \code{offset()} or not, that is
+#'   not a bias term and still changes when the counterfactual sets the bias
+#'   variables to zero is an error. A term that depends on
 #'   which rows are present, such as \code{offset(scale(x))}, is an error
 #'   when that changes
 #'   its value for the fitted rows, as with
@@ -520,8 +521,6 @@ adjust_multilevel_bayes <- function(mpd_od_df,
   .validate_multilevel_offsets(fit_formula, fit_df, prediction_df)
   if (target_scale == "true_flow") {
     .validate_multilevel_true_flow_offsets(user_formula, prediction_df)
-  } else {
-    .validate_multilevel_counterfactual_offsets(fit_formula, prediction_df, zero_bias_variables)
   }
   if (observation_model == "latent_two_level") {
     .validate_multilevel_bias_terms_for_counterfactual(prediction_df, bias_terms)
@@ -1052,8 +1051,6 @@ adjust_multilevel_bayes <- function(mpd_od_df,
   .validate_multilevel_offsets(fit_formula, fit_df, prediction_df)
   if (target_scale == "true_flow") {
     .validate_multilevel_true_flow_offsets(user_formula, prediction_df)
-  } else {
-    .validate_multilevel_counterfactual_offsets(fit_formula, prediction_df, zero_bias_variables)
   }
 
   fit <- .fit_multilevel_frequentist(
@@ -2286,7 +2283,8 @@ adjust_multilevel_bayes <- function(mpd_od_df,
       paste0("`", bias_labels, "`", collapse = ", "),
       ". This happens with transformed bias terms such as `poly()` or `log()`, with ",
       "logical bias variables in a model without an intercept, and with bias variables ",
-      "that `mobility_formula` also uses on their own. Precompute each bias term as a ",
+      "that `mobility_formula` also uses on their own. It also happens when setting them ",
+      "to zero changes another term or an `offset()` term. Precompute each bias term as a ",
       "numeric column that is zero when there is no bias, and use it in `bias_formula`."
     )
   }
@@ -2478,25 +2476,6 @@ adjust_multilevel_bayes <- function(mpd_od_df,
   invisible(TRUE)
 }
 
-# The counterfactual sets the bias variables to zero. Stops when that changes the `offset()`
-# terms, which belong to the mobility part, as it does for `offset(log(get("exposure")))`
-# when `bias_formula` also uses `exposure`.
-.validate_multilevel_counterfactual_offsets <- function(formula, prediction_df, zero_variables) {
-  if (!identical(
-    .multilevel_formula_offset(
-      formula, .counterfactual_multilevel_bias_data(prediction_df, zero_variables)
-    ),
-    .multilevel_formula_offset(formula, prediction_df)
-  )) {
-    stop(
-      "`offset()` terms must not change when the counterfactual sets the bias variable(s) ",
-      "to zero: ", paste(zero_variables, collapse = ", "),
-      ". Use a variable in `offset()` terms only if it is not a bias variable."
-    )
-  }
-  invisible(TRUE)
-}
-
 # The true-flow prediction sets the coverage offset column to zero. Stops when that changes
 # the `offset()` terms of `formula`, the model formula before the coverage offset is added.
 .validate_multilevel_true_flow_offsets <- function(formula, prediction_df) {
@@ -2588,6 +2567,22 @@ adjust_multilevel_bayes <- function(mpd_od_df,
       )
       x <- stats::model.matrix(fterms, zeroed, contrasts.arg = contrasts)
       bias_cols <- attr(x, "assign") %in% which(term_keys %in% bias_keys)
+      # Zeroing must leave the variables of the other terms and of the offsets as they are:
+      # a term such as `log(get("exposure"))` reads a bias variable without naming it.
+      other <- setdiff(
+        parts[evaluates], attr(fterms, "term.labels")[term_keys %in% bias_keys]
+      )
+      if (length(other) > 0L) {
+        other_frame <- function(data) {
+          stats::model.frame(stats::reformulate(other, env = env), data, na.action = stats::na.pass)
+        }
+        if (!identical(
+          other_frame(.counterfactual_multilevel_bias_data(prediction_df, zero_variables)),
+          other_frame(prediction_df)
+        )) {
+          return(FALSE)
+        }
+      }
       # A bias column may be missing only where the other terms or the offset are missing too;
       # the fitter can still predict such rows when it drops a redundant column.
       offset <- stats::model.offset(zeroed)

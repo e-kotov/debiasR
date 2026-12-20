@@ -115,8 +115,9 @@ that use \code{bias_e_origin} are the bias terms, and \code{offset()}
 terms that use it are an error. Use \code{mobility_formula} +
 \code{bias_formula} for other or precomputed bias variables.
 \code{offset()} terms are kept in the adjusted flows and are evaluated
-again on the prediction rows; a term that changes when the counterfactual
-sets the bias variables to zero is an error. A term that depends on
+again on the prediction rows; a term, \code{offset()} or not, that is
+not a bias term and still changes when the counterfactual sets the bias
+variables to zero is an error. A term that depends on
 which rows are present, such as \code{offset(scale(x))}, is an error
 when that changes
 its value for the fitted rows, as with
