@@ -696,6 +696,18 @@ test_that("counterfactual stops when zeroing bias variables cannot remove the bi
     ),
     not_removed
   )
+  # The fit drops `sqrt(eligible - 1)`, which is zero on the fitting rows, and still predicts
+  # the grid row where it is undefined, so the bias column must be zero there too.
+  grid_toy$mpd_od$eligible <- c(rep(1, 8), 0)
+  expect_error(
+    fit_toy_counterfactual(
+      grid_toy,
+      mobility_formula = ~ log_distance + sqrt(eligible - 1),
+      bias_formula = ~ I(exposed + (eligible == 0)),
+      prediction_scope = "complete_grid"
+    ),
+    not_removed
+  )
   # Centred on all fitting rows, zero is no longer the centre of `scale(exposed)`.
   scale_toy <- toy
   scale_toy$mpd_od$eligible <- c(-1, 1, 1, 4, 4, 4, 9, 9, 9)

@@ -2328,7 +2328,7 @@ adjust_multilevel_bayes <- function(mpd_od_df,
 }
 
 # TRUE when setting `zero_variables` to zero in `prediction_df` turns every design column of
-# the bias terms into a finite zero on every row without missing values in the other terms.
+# the bias terms into a finite zero, except where it is missing along with the other terms.
 # The design is the fixed-effect design of `formula` as the fitter builds it: expressions
 # such as `scale()` are evaluated on all fitting rows, then incomplete rows are dropped, and
 # factor levels and contrasts come from the rows that remain. Terms that cannot be evaluated outside their
@@ -2399,13 +2399,13 @@ adjust_multilevel_bayes <- function(mpd_od_df,
       )
       x <- stats::model.matrix(fterms, zeroed, contrasts.arg = contrasts)
       bias_cols <- attr(x, "assign") %in% which(term_keys %in% bias_keys)
-      # Skip only rows that cannot be predicted for missing values; a `log(0)` offset or an
-      # infinite column still gives a prediction.
+      # A bias column may be missing only where the other terms or the offset are missing too;
+      # the fitter can still predict such rows when it drops a redundant column.
       offset <- stats::model.offset(zeroed)
       predictable <- rowSums(is.na(x[, !bias_cols, drop = FALSE])) == 0L &
         (if (is.null(offset)) TRUE else !is.na(offset))
-      bias_x <- x[predictable, bias_cols, drop = FALSE]
-      all(is.finite(bias_x) & bias_x == 0)
+      bias_x <- x[, bias_cols, drop = FALSE]
+      !any(ifelse(is.na(bias_x), predictable, !is.finite(bias_x) | bias_x != 0))
     },
     error = function(e) FALSE
   )
