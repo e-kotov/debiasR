@@ -784,8 +784,11 @@ test_that("formulas the fitting engine would not honour are errors before fittin
     flow ~ x + (1 | g) + diag(1 + x | h, hom = TRUE) + ar1(0 + x | k),
     supported = TRUE
   ))
+  # lme4 reads `hom` by name only and the random-effect term by position only.
   for (unread in list(
     flow ~ x + diag(hom = TRUE, 1 + x | g),
+    flow ~ x + diag(1 + x | g, TRUE),
+    flow ~ x + diag(re = 1 + x | g, hom = TRUE),
     flow ~ x + (1 | g) + ifelse(x > 1 | z > 0, 1, 0)
   )) {
     expect_error(
@@ -799,7 +802,8 @@ test_that("formulas the fitting engine would not honour are errors before fittin
   for (engine in c("frequentist", "bayesian")) {
     for (mobility_formula in list(
       ~ offset(scale(log_distance)),
-      ~ offset(log_distance - mean(log_distance))
+      ~ offset(log_distance - mean(log_distance)),
+      ~ offset(1e8 + log_distance - mean(log_distance))
     )) {
       expect_error(
         fit(
@@ -835,8 +839,10 @@ test_that("formulas the fitting engine would not honour are errors before fittin
   }
   for (engine in c("frequentist", "bayesian")) {
     for (mobility_formula in list(
+      ~ offset(log_observation_probability),
       ~ offset(2 * log_observation_probability),
-      ~ offset(2 * get("log_observation_probability"))
+      ~ offset(2 * get("log_observation_probability")),
+      ~ offset(1e8 + 0.4 * log_observation_probability)
     )) {
       expect_error(
         true_flow(model_engine = engine, mobility_formula = mobility_formula),

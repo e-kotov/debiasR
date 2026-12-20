@@ -129,9 +129,10 @@ engines, which would ignore or fail to read the wrapper; write an
 unstructured covariance as \code{(1 + log_distance | origin)} and
 uncorrelated random effects as \code{(1 + log_distance || origin)}.
 The frequentist engine accepts \pkg{lme4}'s \code{us()},
-\code{diag()}, \code{cs()} and \code{ar1()} with the random-effect
-term as the first argument; any other term with \code{|} inside a call
-is an error.}
+\code{diag()}, \code{cs()} and \code{ar1()} written as
+\code{diag(1 + log_distance | origin)} or
+\code{diag(1 + log_distance | origin, hom = TRUE)}; any other term with
+\code{|} inside a call is an error.}
 
 \item{custom_formula}{Deprecated alias for \code{formula}.}
 

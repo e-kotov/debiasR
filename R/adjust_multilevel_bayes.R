@@ -101,9 +101,10 @@
 #'   unstructured covariance as \code{(1 + log_distance | origin)} and
 #'   uncorrelated random effects as \code{(1 + log_distance || origin)}.
 #'   The frequentist engine accepts \pkg{lme4}'s \code{us()},
-#'   \code{diag()}, \code{cs()} and \code{ar1()} with the random-effect
-#'   term as the first argument; any other term with \code{|} inside a call
-#'   is an error.
+#'   \code{diag()}, \code{cs()} and \code{ar1()} written as
+#'   \code{diag(1 + log_distance | origin)} or
+#'   \code{diag(1 + log_distance | origin, hom = TRUE)}; any other term with
+#'   \code{|} inside a call is an error.
 #' @param custom_formula Deprecated alias for \code{formula}.
 #' @param mobility_formula Optional one-sided formula for the conceptual
 #'   true-flow component, for example
@@ -458,6 +459,7 @@ adjust_multilevel_bayes <- function(mpd_od_df,
       data = prediction_df,
       coverage_scale = coverage_scale
     )
+    user_formula <- fit_formula
     fit_formula <- .add_multilevel_offset(
       formula = fit_formula,
       offset_col = "log_observation_probability"
@@ -514,7 +516,7 @@ adjust_multilevel_bayes <- function(mpd_od_df,
   }
   .validate_multilevel_offsets(fit_formula, fit_df, prediction_df)
   if (target_scale == "true_flow") {
-    .validate_multilevel_true_flow_offsets(fit_formula, prediction_df)
+    .validate_multilevel_true_flow_offsets(user_formula, prediction_df)
   }
   if (observation_model == "latent_two_level") {
     .validate_multilevel_bias_terms_for_counterfactual(prediction_df, bias_terms)
@@ -1001,6 +1003,7 @@ adjust_multilevel_bayes <- function(mpd_od_df,
       data = prediction_df,
       coverage_scale = coverage_scale
     )
+    user_formula <- fit_formula
     fit_formula <- .add_multilevel_offset(
       formula = fit_formula,
       offset_col = "log_observation_probability"
@@ -1043,7 +1046,7 @@ adjust_multilevel_bayes <- function(mpd_od_df,
   }
   .validate_multilevel_offsets(fit_formula, fit_df, prediction_df)
   if (target_scale == "true_flow") {
-    .validate_multilevel_true_flow_offsets(fit_formula, prediction_df)
+    .validate_multilevel_true_flow_offsets(user_formula, prediction_df)
   }
 
   fit <- .fit_multilevel_frequentist(
@@ -2383,8 +2386,9 @@ adjust_multilevel_bayes <- function(mpd_od_df,
 # Stops for a random-effect term inside another call, such as the covariance-structure
 # wrapper `diag(x | g)`, unless the fitting engine fits what the term asks for. rstanarm and
 # lme4 before 2.0-1 fit an unstructured covariance instead, and brms cannot parse the term.
-# lme4 fits the requested covariance for its own wrappers with the term as first argument,
-# and an unstructured one for `diag(hom = TRUE, x | g)`.
+# lme4 fits the requested covariance for its own wrappers written as `diag(x | g)` or
+# `diag(x | g, hom = TRUE)`: it reads the term by position and `hom` by name, so it fits
+# another covariance for `diag(hom = TRUE, x | g)` and `diag(x | g, TRUE)`.
 .validate_multilevel_covariance_wrappers <- function(formula, supported) {
   labels <- attr(stats::terms(formula), "term.labels")
   exprs <- lapply(labels, str2lang)
@@ -2396,7 +2400,7 @@ adjust_multilevel_bayes <- function(mpd_od_df,
   unread <- wrapped
   unread[wrapped] <- !vapply(exprs[wrapped], function(expr) {
     is_bar(expr, c("us", "diag", "cs", "ar1")) && is_bar(expr[[2]], "|") &&
-      (is.null(names(expr)) || !nzchar(names(expr)[2]))
+      (length(expr) == 2L || identical(names(expr), c("", "", "hom")))
   }, logical(1))
   if (any(wrapped) && !isTRUE(supported)) {
     stop(
@@ -2412,7 +2416,7 @@ adjust_multilevel_bayes <- function(mpd_od_df,
     stop(
       "A term with `|` inside another call is read as a random-effect term, and lme4 ",
       "fits the requested covariance only for `us()`, `diag()`, `cs()` or `ar1()` with ",
-      "the random-effect term as the first argument, as in ",
+      "the random-effect term as the first argument, written as `diag(1 + x | g)` or ",
       "`diag(1 + x | g, hom = TRUE)`: ",
       paste0("`", labels[unread], "`", collapse = ", "),
       ". Precompute a logical `|` as a column."
@@ -2434,17 +2438,18 @@ adjust_multilevel_bayes <- function(mpd_od_df,
 
 # Prediction evaluates `offset()` terms again on the prediction rows. Stops when that gives
 # the fitted rows other values than the fit used, as `offset(scale(x))` does when the
-# prediction rows are not the fitted rows.
+# prediction rows are not the fitted rows. The values are compared exactly: offsets are on
+# the log scale, where a relative tolerance would pass a large error.
 .validate_multilevel_offsets <- function(formula, fit_df, prediction_df) {
   fit_rows <- if (nrow(fit_df) == nrow(prediction_df)) {
     seq_len(nrow(prediction_df))
   } else {
     which(prediction_df$mpd_observed)
   }
-  if (!isTRUE(all.equal(
+  if (!identical(
     .multilevel_formula_offset(formula, fit_df),
     .multilevel_formula_offset(formula, prediction_df)[fit_rows]
-  ))) {
+  )) {
     stop(
       "`offset()` terms must give the fitted rows the values they had in the fit when ",
       "prediction evaluates them again on the prediction rows. Precompute terms that ",
@@ -2455,16 +2460,14 @@ adjust_multilevel_bayes <- function(mpd_od_df,
 }
 
 # The true-flow prediction sets the coverage offset column to zero. Stops when that changes
-# the `offset()` terms by more than the coverage offset, as it does for a user term on that
-# column.
+# the `offset()` terms of `formula`, the model formula before the coverage offset is added.
 .validate_multilevel_true_flow_offsets <- function(formula, prediction_df) {
   true_pred_df <- prediction_df
   true_pred_df$log_observation_probability <- 0
-  if (!isTRUE(all.equal(
-    .multilevel_formula_offset(formula, true_pred_df) +
-      prediction_df$log_observation_probability,
+  if (!identical(
+    .multilevel_formula_offset(formula, true_pred_df),
     .multilevel_formula_offset(formula, prediction_df)
-  ))) {
+  )) {
     stop(
       "`offset()` terms must not use `log_observation_probability` with ",
       "`target_scale = 'true_flow'`. The model adds that column as its coverage offset ",

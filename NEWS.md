@@ -33,9 +33,9 @@
   fitting: random-effect terms in a covariance-structure wrapper such as
   `diag(1 + log_distance | origin)` with the Bayesian engines (rstanarm fitted
   an unstructured covariance instead; write that as
-  `(1 + log_distance | origin)`), wrappers that lme4 would not read, such as
-  `diag(hom = TRUE, 1 + log_distance | origin)` with the random-effect term
-  not as the first argument, `offset()` terms that get other values for
+  `(1 + log_distance | origin)`), wrappers not written as `diag(1 + log_distance | origin)` or
+  `diag(1 + log_distance | origin, hom = TRUE)`, for which lme4 fits another
+  covariance, `offset()` terms that get other values for
   the fitted rows when they are evaluated again on the prediction rows, such
   as `offset(scale(x))` with `prediction_scope = "complete_grid"`, `offset()`
   terms on `log_observation_probability` with `target_scale = "true_flow"`
