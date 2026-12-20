@@ -495,6 +495,34 @@ test_that("counterfactual sets only bias variables to zero, keeping mobility ter
     res <- fit_toy_counterfactual(toy, formula = formula)
     expect_equal(res$flow_adj, glm_counterfactual(res, formula, ~ log_distance))
   }
+  res <- fit_toy_counterfactual(
+    toy,
+    formula = flow ~ splines::ns(log_distance, df = 2) + bias_e_origin
+  )
+  expect_equal(res$flow_adj, glm_counterfactual(
+    res, flow ~ splines::ns(log_distance, df = 2) + bias_e_origin,
+    ~ splines::ns(log_distance, df = 2)
+  ))
+  res <- fit_toy_counterfactual(
+    toy,
+    mobility_formula = ~ log_distance + bias_e_origin - bias_e_origin,
+    bias_formula = ~ bias_e_origin
+  )
+  expect_equal(res$flow_adj, glm_counterfactual(
+    res, flow ~ log_distance + bias_e_origin, ~ log_distance
+  ))
+
+  # Factor levels follow the fitting rows: the unused level -1 is dropped, so 0 is the reference.
+  level_toy <- toy
+  level_toy$mpd_od$exposed <- rep(c(0, 1, 1), 3)
+  res <- fit_toy_counterfactual(
+    level_toy,
+    mobility_formula = ~ log_distance,
+    bias_formula = ~ factor(exposed, levels = c(-1, 0, 1))
+  )
+  expect_equal(res$flow_adj, glm_counterfactual(
+    res, flow ~ log_distance + factor(exposed, levels = c(-1, 0, 1)), ~ log_distance
+  ))
 
   # A bias factor level seen only in the prediction grid does not matter once it is zeroed.
   grid_toy <- make_multilevel_scenario_toy(zero_filled = TRUE)
@@ -527,6 +555,13 @@ test_that("counterfactual stops when zeroing bias variables cannot remove the bi
   )
   expect_error(
     fit_toy_counterfactual(toy, formula = flow ~ log_distance + I(1 - bias_e_origin + 0)),
+    not_removed
+  )
+  expect_error(
+    fit_toy_counterfactual(
+      toy,
+      formula = flow ~ log_distance + I(bias_e_origin / sqrt(bias_e_origin))
+    ),
     not_removed
   )
   expect_error(

@@ -2175,8 +2175,8 @@ adjust_multilevel_bayes <- function(mpd_od_df,
 }
 
 # Variables that `target_scale = "mpd_counterfactual"` sets to zero to remove the bias terms.
-# With `mobility_formula` + `bias_formula`, these are the `bias_formula` variables that
-# `mobility_formula` does not use, so `bias_e_origin:log_distance` keeps `log_distance` in the
+# With `mobility_formula` + `bias_formula`, these are the `bias_formula` variables that the
+# mobility terms do not use, so `bias_e_origin:log_distance` keeps `log_distance` in the
 # mobility terms. Stops when setting them to zero does not remove every bias term.
 .resolve_multilevel_zero_bias_variables <- function(formula_info,
                                                     formula,
@@ -2184,25 +2184,28 @@ adjust_multilevel_bayes <- function(mpd_od_df,
                                                     prediction_df,
                                                     bias_terms) {
   if (identical(formula_info$interface, "split")) {
-    bias_keys <- .split_bias_term_keys(formula_info)
-    zero_variables <- setdiff(formula_info$bias_variables, formula_info$mobility_variables)
+    bias_labels <- .split_bias_term_labels(formula_info)
+    zero_variables <- setdiff(
+      all.vars(.multilevel_fixed_effect_formula(formula_info$bias_formula)),
+      all.vars(.multilevel_fixed_effect_formula(formula_info$mobility_formula))
+    )
   } else if (identical(formula_info$interface, "combined") &&
              length(formula_info$bias_variables) > 0L) {
-    bias_keys <- .combined_bias_term_keys(formula_info)
+    bias_labels <- .combined_bias_term_labels(formula_info)
     zero_variables <- formula_info$bias_variables
   } else {
     return(bias_terms)
   }
-  if (length(bias_keys) == 0L) {
-    return(bias_terms)
+  if (length(bias_labels) == 0L) {
+    return(character())
   }
   if (!.multilevel_bias_zeroing_is_exact(
-    formula, fit_df, prediction_df, bias_keys, zero_variables
+    bias_labels, formula, fit_df, prediction_df, zero_variables
   )) {
     stop(
       "`target_scale = 'mpd_counterfactual'` removes the bias terms by setting bias ",
       "variables to zero, which does not remove these bias term(s): ",
-      paste0("`", bias_keys, "`", collapse = ", "),
+      paste0("`", bias_labels, "`", collapse = ", "),
       ". This happens with transformed bias terms such as `poly()` or `log()`, with ",
       "logical bias variables in a model without an intercept, and with bias variables ",
       "that `mobility_formula` also uses on their own. Precompute each bias term as a ",
@@ -2213,18 +2216,17 @@ adjust_multilevel_bayes <- function(mpd_od_df,
 }
 
 # Split interface: the bias terms are the fixed-effect terms of `bias_formula`.
-.split_bias_term_keys <- function(formula_info) {
-  bias_fixed <- .multilevel_fixed_effect_formula(formula_info$bias_formula)
+.split_bias_term_labels <- function(formula_info) {
+  bias_terms <- stats::terms(.multilevel_fixed_effect_formula(formula_info$bias_formula))
   # `offset()` terms have no model-matrix column, so the counterfactual cannot remove them.
-  if (length(attr(stats::terms(bias_fixed), "offset")) > 0L) {
+  if (length(attr(bias_terms, "offset")) > 0L) {
     stop(
       "`offset()` terms in `bias_formula` are not supported for ",
       "`target_scale = 'mpd_counterfactual'` because the zero-bias counterfactual ",
       "cannot remove them. Model the bias effect as an ordinary fixed effect instead."
     )
   }
-  bias_keys <- .formula_term_keys(stats::terms(bias_fixed))
-  shared <- intersect(bias_keys, .formula_term_keys(stats::terms(
+  shared <- intersect(.formula_term_keys(bias_terms), .formula_term_keys(stats::terms(
     .multilevel_fixed_effect_formula(formula_info$mobility_formula)
   )))
   if (length(shared) > 0L) {
@@ -2235,12 +2237,12 @@ adjust_multilevel_bayes <- function(mpd_od_df,
       ". Use a separate bias variable."
     )
   }
-  bias_keys
+  attr(bias_terms, "term.labels")
 }
 
 # Combined interface: the bias terms are the fixed-effect terms of `formula` that use a
 # recognized bias variable.
-.combined_bias_term_keys <- function(formula_info) {
+.combined_bias_term_labels <- function(formula_info) {
   bias_variables <- formula_info$bias_variables
   fterms <- stats::terms(.multilevel_fixed_effect_formula(formula_info$formula))
   vars <- attr(fterms, "variables")
@@ -2262,7 +2264,7 @@ adjust_multilevel_bayes <- function(mpd_od_df,
     function(e) any(all.vars(str2lang(e)) %in% bias_variables),
     logical(1)
   )
-  .formula_term_keys(fterms)[apply(factors > 0, 2L, function(used) any(uses_bias[used]))]
+  attr(fterms, "term.labels")[apply(factors > 0, 2L, function(used) any(uses_bias[used]))]
 }
 
 # The variables each term of a `terms` object is built from, so terms match even where
@@ -2279,13 +2281,14 @@ adjust_multilevel_bayes <- function(mpd_od_df,
 }
 
 # One-sided formula of the fixed-effect terms and offsets, written as `terms()` writes them and
-# keeping the formula environment, so it evaluates exactly as in the fitted model.
+# keeping the formula environment, so it evaluates as in the fitted model.
 .multilevel_fixed_effect_formula <- function(formula) {
   fterms <- stats::terms(formula)
   labels <- attr(fterms, "term.labels")
   random <- vapply(labels, function(label) {
     expr <- str2lang(label)
-    is.call(expr) && as.character(expr[[1]]) %in% c("|", "||")
+    is.call(expr) &&
+      (identical(expr[[1]], as.name("|")) || identical(expr[[1]], as.name("||")))
   }, logical(1))
   vars <- attr(fterms, "variables")
   offsets <- vapply(
@@ -2301,31 +2304,48 @@ adjust_multilevel_bayes <- function(mpd_od_df,
   )
 }
 
-# TRUE when setting `zero_variables` to zero in `prediction_df` turns every fixed-effect
-# design column of the bias terms into zero, using the fitted data's `predvars` and factor
-# levels as prediction does. The other terms and offsets do not use these variables.
-.multilevel_bias_zeroing_is_exact <- function(formula,
+# TRUE when setting `zero_variables` to zero in `prediction_df` turns every design column of
+# the bias terms into a finite zero, on the rows whose other bias-term inputs are observed.
+# The bias terms are built as in the fitted model: with its intercept, and with `predvars`
+# and factor levels from the fitting rows. The other terms and offsets do not use these
+# variables, so they are unchanged.
+.multilevel_bias_zeroing_is_exact <- function(bias_labels,
+                                              formula,
                                               fit_df,
                                               prediction_df,
-                                              bias_term_keys,
                                               zero_variables) {
   if (length(zero_variables) == 0L) {
     return(FALSE)
   }
+  complete_rows <- function(data, vars) {
+    vars <- intersect(vars, names(data))
+    if (length(vars) == 0L) {
+      return(rep(TRUE, nrow(data)))
+    }
+    stats::complete.cases(data[, vars, drop = FALSE])
+  }
+  bias_formula <- stats::reformulate(
+    bias_labels,
+    intercept = attr(stats::terms(formula), "intercept") == 1L,
+    env = environment(formula)
+  )
   tryCatch(
     {
-      fit_frame <- stats::model.frame(.multilevel_fixed_effect_formula(formula), fit_df)
+      fit_frame <- stats::model.frame(
+        bias_formula,
+        fit_df[complete_rows(fit_df, all.vars(formula)), , drop = FALSE],
+        drop.unused.levels = TRUE
+      )
       fterms <- stats::terms(fit_frame)
-      term_keys <- .formula_term_keys(fterms)
-      zeroed <- stats::model.frame(
+      x <- stats::model.matrix(fterms, stats::model.frame(
         fterms,
         .counterfactual_multilevel_bias_data(prediction_df, zero_variables),
         na.action = stats::na.pass,
         xlev = stats::.getXlevels(fterms, fit_frame)
-      )
-      x <- stats::model.matrix(fterms, zeroed)
-      bias_cols <- attr(x, "assign") %in% which(term_keys %in% bias_term_keys)
-      all(bias_term_keys %in% term_keys) && all(x[, bias_cols] == 0, na.rm = TRUE)
+      ))
+      x <- x[complete_rows(prediction_df, setdiff(all.vars(bias_formula), zero_variables)),
+             attr(x, "assign") > 0L, drop = FALSE]
+      all(is.finite(x) & x == 0)
     },
     error = function(e) FALSE
   )
