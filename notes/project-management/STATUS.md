@@ -157,7 +157,12 @@ Last updated: 2026-12-20
 - In `target_scale = "mpd_counterfactual"` mode, the zero-bias counterfactual
   sets only the bias variables that the mobility terms do not use to zero, and
   stops with an error when that does not remove every bias term (for example
-  `poly()` or `log()` of a bias variable).
+  `poly()` or `log()` of a bias variable). A text or factor variable may
+  modify a numeric bias variable in `bias_formula`.
+- User `offset()` terms are kept in rstanarm, brms and frequentist predictions.
+  Covariance-structure wrappers such as `diag(x | g)` are an error with the
+  Bayesian engines, and `offset()` terms are an error with
+  `latent_two_level`.
 - Enhancement issue #18 records the genuinely latent two-level Bayesian model,
   where `F_true_ij` is estimated explicitly rather than recovered only through
   a zero-bias counterfactual prediction. The current branch includes a first

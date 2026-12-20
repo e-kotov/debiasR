@@ -113,7 +113,14 @@ random-effect terms supported by the chosen engine. In
 \code{target_scale = "mpd_counterfactual"} mode, the fixed-effect terms
 that use \code{bias_e_origin} are the bias terms, and \code{offset()}
 terms that use it are an error. Use \code{mobility_formula} +
-\code{bias_formula} for other or precomputed bias variables.}
+\code{bias_formula} for other or precomputed bias variables.
+\code{offset()} terms are kept in the adjusted flows and are evaluated
+again on the prediction rows, so a term such as
+\code{offset(scale(x))} is an error; precompute it as a column.
+Random-effect terms in a covariance-structure wrapper, such as
+\code{diag(1 + log_distance | origin)}, are an error with the Bayesian
+engines, which would ignore or fail to read the wrapper; write
+uncorrelated random effects as \code{(1 + log_distance || origin)}.}
 
 \item{custom_formula}{Deprecated alias for \code{formula}.}
 
@@ -125,12 +132,16 @@ Supply together with \code{bias_formula}; do not combine with
 
 \item{bias_formula}{Optional one-sided formula for the conceptual MPD
 observation-bias component, for example \code{~ bias_e_origin}. Supply
-together with \code{mobility_formula}. Fixed-effect variables in this
-formula must be numeric, integer, or logical. The adjusted counterfactual
+together with \code{mobility_formula}. The adjusted counterfactual
 removes the terms of this formula, not the variables they use:
 \code{~ bias_e_origin + bias_e_origin:log_distance} sets
 \code{bias_e_origin} to zero and keeps the \code{log_distance} term of
-\code{mobility_formula}. In \code{target_scale = "mpd_counterfactual"}
+\code{mobility_formula}. Only numeric, integer, or logical variables
+can be set to zero. A text or factor variable may modify one of them, as
+in \code{~ bias_e_origin + bias_e_origin:mpd_source}, but is an error on
+its own, and \code{observation_model = "latent_two_level"} accepts
+numeric, integer, or logical variables only. In
+\code{target_scale = "mpd_counterfactual"}
 mode, a term that is also in \code{mobility_formula}, \code{offset()}
 terms, and terms such as \code{-}, \code{0 +} or \code{1 +} that remove a
 \code{mobility_formula} term or change its intercept are errors.}

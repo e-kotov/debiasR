@@ -86,6 +86,13 @@
 #'   that use \code{bias_e_origin} are the bias terms, and \code{offset()}
 #'   terms that use it are an error. Use \code{mobility_formula} +
 #'   \code{bias_formula} for other or precomputed bias variables.
+#'   \code{offset()} terms are kept in the adjusted flows and are evaluated
+#'   again on the prediction rows, so a term such as
+#'   \code{offset(scale(x))} is an error; precompute it as a column.
+#'   Random-effect terms in a covariance-structure wrapper, such as
+#'   \code{diag(1 + log_distance | origin)}, are an error with the Bayesian
+#'   engines, which would ignore or fail to read the wrapper; write
+#'   uncorrelated random effects as \code{(1 + log_distance || origin)}.
 #' @param custom_formula Deprecated alias for \code{formula}.
 #' @param mobility_formula Optional one-sided formula for the conceptual
 #'   true-flow component, for example
@@ -94,12 +101,16 @@
 #'   \code{formula} or \code{custom_formula}.
 #' @param bias_formula Optional one-sided formula for the conceptual MPD
 #'   observation-bias component, for example \code{~ bias_e_origin}. Supply
-#'   together with \code{mobility_formula}. Fixed-effect variables in this
-#'   formula must be numeric, integer, or logical. The adjusted counterfactual
+#'   together with \code{mobility_formula}. The adjusted counterfactual
 #'   removes the terms of this formula, not the variables they use:
 #'   \code{~ bias_e_origin + bias_e_origin:log_distance} sets
 #'   \code{bias_e_origin} to zero and keeps the \code{log_distance} term of
-#'   \code{mobility_formula}. In \code{target_scale = "mpd_counterfactual"}
+#'   \code{mobility_formula}. Only numeric, integer, or logical variables
+#'   can be set to zero. A text or factor variable may modify one of them, as
+#'   in \code{~ bias_e_origin + bias_e_origin:mpd_source}, but is an error on
+#'   its own, and \code{observation_model = "latent_two_level"} accepts
+#'   numeric, integer, or logical variables only. In
+#'   \code{target_scale = "mpd_counterfactual"}
 #'   mode, a term that is also in \code{mobility_formula}, \code{offset()}
 #'   terms, and terms such as \code{-}, \code{0 +} or \code{1 +} that remove a
 #'   \code{mobility_formula} term or change its intercept are errors.
@@ -480,14 +491,18 @@ adjust_multilevel_bayes <- function(mpd_od_df,
     }
   }
   .validate_multilevel_formula_random_effects(fit_df, fit_formula)
+  if (backend != "stan_latent") {
+    .validate_multilevel_covariance_wrappers(fit_formula, supported = FALSE)
+  }
   bias_terms <- .resolve_multilevel_bias_terms(fit_formula_info, fit_formula)
   zero_bias_variables <- bias_terms
   if (target_scale == "mpd_counterfactual") {
-    .validate_multilevel_bias_terms_for_counterfactual(prediction_df, bias_terms)
     zero_bias_variables <- .resolve_multilevel_zero_bias_variables(
       fit_formula_info, fit_formula, fit_df, prediction_df, bias_terms
     )
+    .validate_multilevel_bias_terms_for_counterfactual(prediction_df, zero_bias_variables)
   }
+  .validate_multilevel_offsets(fit_formula, prediction_df)
   if (observation_model == "latent_two_level") {
     .validate_multilevel_bias_terms_for_counterfactual(prediction_df, bias_terms)
   }
@@ -547,14 +562,12 @@ adjust_multilevel_bayes <- function(mpd_od_df,
         fit = fit,
         backend = backend,
         newdata = mpd_pred_df,
-        offset_col = "log_observation_probability",
         include_random_effects = include_random_effects
       )
       lin_true <- .posterior_linpred_fixef(
         fit = fit,
         backend = backend,
         newdata = true_pred_df,
-        offset_col = "log_observation_probability",
         include_random_effects = include_random_effects
       )
       flow_mpd_pred_draws <- exp(lin_mpd)
@@ -1002,14 +1015,20 @@ adjust_multilevel_bayes <- function(mpd_od_df,
     .validate_multilevel_random_intercept(fit_df, random_intercept)
   }
   .validate_multilevel_formula_random_effects(fit_df, fit_formula)
+  .validate_multilevel_covariance_wrappers(
+    fit_formula,
+    supported = requireNamespace("lme4", quietly = TRUE) &&
+      utils::packageVersion("lme4") >= "2.0.1"
+  )
   bias_terms <- .resolve_multilevel_bias_terms(fit_formula_info, fit_formula)
   zero_bias_variables <- bias_terms
   if (target_scale == "mpd_counterfactual") {
-    .validate_multilevel_bias_terms_for_counterfactual(prediction_df, bias_terms)
     zero_bias_variables <- .resolve_multilevel_zero_bias_variables(
       fit_formula_info, fit_formula, fit_df, prediction_df, bias_terms
     )
+    .validate_multilevel_bias_terms_for_counterfactual(prediction_df, zero_bias_variables)
   }
+  .validate_multilevel_offsets(fit_formula, prediction_df)
 
   fit <- .fit_multilevel_frequentist(
     model_family = model_family,
@@ -2208,10 +2227,17 @@ adjust_multilevel_bayes <- function(mpd_od_df,
         "`~ bias_e_origin + bias_e_origin:log_distance`."
       )
     }
-    zero_variables <- setdiff(
+    bias_variables <- setdiff(
       all.vars(.multilevel_fixed_effect_formula(formula_info$bias_formula)),
       all.vars(.multilevel_fixed_effect_formula(formula_info$mobility_formula))
     )
+    # Text categories cannot be set to zero. A term such as `bias_e_origin:mpd_source` is
+    # still removed by setting `bias_e_origin` to zero, which the check below confirms.
+    zero_variables <- bias_variables[vapply(
+      bias_variables,
+      function(v) is.numeric(prediction_df[[v]]) || is.logical(prediction_df[[v]]),
+      logical(1)
+    )]
   } else if (identical(formula_info$interface, "combined") &&
              length(formula_info$bias_variables) > 0L) {
     bias_labels <- .combined_bias_term_labels(formula_info)
@@ -2225,6 +2251,9 @@ adjust_multilevel_bayes <- function(mpd_od_df,
   if (!.multilevel_bias_zeroing_is_exact(
     bias_labels, formula, fit_df, prediction_df, zero_variables
   )) {
+    if (identical(formula_info$interface, "split")) {
+      .validate_multilevel_bias_terms_for_counterfactual(prediction_df, bias_variables)
+    }
     stop(
       "`target_scale = 'mpd_counterfactual'` removes the bias terms by setting bias ",
       "variables to zero, which does not remove these bias term(s): ",
@@ -2308,11 +2337,11 @@ adjust_multilevel_bayes <- function(mpd_od_df,
 .multilevel_fixed_effect_formula <- function(formula) {
   fterms <- stats::terms(formula)
   labels <- attr(fterms, "term.labels")
-  random <- vapply(labels, function(label) {
-    expr <- str2lang(label)
-    is.call(expr) &&
-      (identical(expr[[1]], as.name("|")) || identical(expr[[1]], as.name("||")))
-  }, logical(1))
+  random <- vapply(
+    labels,
+    function(label) .is_random_effect_term(str2lang(label)),
+    logical(1)
+  )
   vars <- attr(fterms, "variables")
   offsets <- vapply(
     attr(fterms, "offset"),
@@ -2325,6 +2354,69 @@ adjust_multilevel_bayes <- function(mpd_od_df,
     intercept = attr(fterms, "intercept") == 1L,
     env = environment(formula)
   )
+}
+
+# TRUE for a random-effect term: `x | g` or `x || g`, on its own, in parentheses, or as the
+# first argument of a covariance-structure wrapper such as lme4's `diag(x | g)` or
+# `cs(x | g, hom = TRUE)`. The fitter keeps such terms out of the fixed-effect design.
+.is_random_effect_term <- function(expr) {
+  while (is.call(expr) && length(expr) >= 2L) {
+    if (identical(expr[[1]], as.name("|")) || identical(expr[[1]], as.name("||"))) {
+      return(TRUE)
+    }
+    expr <- expr[[2]]
+  }
+  FALSE
+}
+
+# Stops for a random-effect term in a covariance-structure wrapper such as `diag(x | g)`
+# unless the fitting engine supports it. rstanarm and lme4 before 2.0-1 fit an unstructured
+# covariance instead, and brms cannot parse the term.
+.validate_multilevel_covariance_wrappers <- function(formula, supported) {
+  labels <- attr(stats::terms(formula), "term.labels")
+  wrapped <- labels[vapply(labels, function(label) {
+    expr <- str2lang(label)
+    .is_random_effect_term(expr) && !deparse(expr[[1]])[1] %in% c("|", "||", "(")
+  }, logical(1))]
+  if (length(wrapped) > 0L && !isTRUE(supported)) {
+    stop(
+      "Covariance-structure wrappers around random-effect terms are not supported by ",
+      "this fitting engine, which would ignore or fail to read them: ",
+      paste0("`", wrapped, "`", collapse = ", "),
+      ". Write uncorrelated random effects as `(1 + x || g)`. The wrappers need ",
+      "`model_engine = 'frequentist'` with lme4 2.0-1 or newer."
+    )
+  }
+  invisible(TRUE)
+}
+
+# Sum of the `offset()` terms of `formula` on `data`, or NULL when it has none.
+.multilevel_formula_offset <- function(formula, data) {
+  fterms <- stats::terms(formula)
+  vars <- attr(fterms, "variables")
+  offsets <- lapply(
+    attr(fterms, "offset"),
+    function(i) as.numeric(eval(vars[[i + 1L]], data, environment(formula)))
+  )
+  if (length(offsets) == 0L) NULL else Reduce(`+`, offsets, numeric(nrow(data)))
+}
+
+# Prediction evaluates `offset()` terms again on the prediction rows, so a term whose value
+# for one row depends on the other rows, such as `offset(scale(x))`, would differ from the
+# fitted one. Stops when the first half of the rows gives other values on its own.
+.validate_multilevel_offsets <- function(formula, data) {
+  half <- seq_len(ceiling(nrow(data) / 2))
+  if (!isTRUE(all.equal(
+    .multilevel_formula_offset(formula, data)[half],
+    .multilevel_formula_offset(formula, data[half, , drop = FALSE])
+  ))) {
+    stop(
+      "`offset()` terms must give each row a value that does not depend on the other ",
+      "rows, because prediction evaluates them again on the prediction rows. ",
+      "Precompute terms such as `offset(scale(x))` as a column."
+    )
+  }
+  invisible(TRUE)
 }
 
 # TRUE when setting `zero_variables` to zero in `prediction_df` turns every design column of
@@ -2781,6 +2873,15 @@ adjust_multilevel_bayes <- function(mpd_od_df,
       formula_info$bias_formula,
       drop_intercept = TRUE
     )
+    if (length(c(
+      attr(stats::terms(true_formula), "offset"),
+      attr(stats::terms(observation_formula), "offset")
+    )) > 0L) {
+      stop(
+        "`offset()` terms in `mobility_formula` or `bias_formula` are not supported by ",
+        "`observation_model = 'latent_two_level'`, which would leave them out of the model."
+      )
+    }
     return(list(
       true_formula = true_formula,
       observation_formula = observation_formula,
@@ -3362,19 +3463,16 @@ adjust_multilevel_bayes <- function(mpd_od_df,
 .posterior_linpred_fixef <- function(fit,
                                      backend,
                                      newdata,
-                                     offset_col = NULL,
                                      include_random_effects = FALSE) {
   if (backend == "rstanarm") {
-    offset <- NULL
-    if (!is.null(offset_col) && offset_col %in% names(newdata)) {
-      offset <- newdata[[offset_col]]
-    }
+    # rstanarm does not evaluate formula `offset()` terms on new data: it drops them or
+    # reuses the fitted ones by row position.
     lp <- rstanarm::posterior_linpred(
       fit,
       newdata = newdata,
       transform = FALSE,
       re.form = if (isTRUE(include_random_effects)) NULL else NA,
-      offset = offset
+      offset = .multilevel_formula_offset(stats::formula(fit), newdata)
     )
     return(as.matrix(lp))
   }

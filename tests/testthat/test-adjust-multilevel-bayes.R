@@ -762,3 +762,44 @@ test_that("adjust_multilevel_bayes can attach draw-level summaries when requeste
   )
   expect_true(any(abs(res_mean$flow_adj - res_median$flow_adj) > 0))
 })
+
+test_that("brms counterfactual keeps user offsets and text-category bias terms", {
+  skip_if_not_installed("brms")
+
+  # Unobserved pairs in the middle of the table, so the prediction rows are not the fitted
+  # rows.
+  toy <- make_multilevel_scenario_toy(sources = c("src1", "src2"), periods = c("t1", "t2"))
+  unobserved <- c(2, 6, 14, 20, 27, 31)
+  toy$mpd_od$mpd_observed[unobserved] <- FALSE
+  toy$mpd_od$mpd_zero_filled[unobserved] <- TRUE
+  toy$mpd_od$mpd_row_status[unobserved] <- "zero_filled"
+  toy$mpd_od$flow[unobserved] <- 0L
+  res <- suppressWarnings(adjust_multilevel_bayes(
+    mpd_od_df = toy$mpd_od,
+    coverage_df = toy$coverage,
+    covariates_df = toy$covariates,
+    distance_df = toy$distance,
+    model_engine = "bayesian",
+    model_family = "poisson",
+    backend = "brms",
+    random_intercept = "none",
+    target_scale = "mpd_counterfactual",
+    prediction_scope = "complete_grid",
+    mobility_formula = ~ offset(log_distance) + (1 | origin),
+    bias_formula = ~ bias_e_origin + bias_e_origin:mpd_source,
+    iter = 100,
+    chains = 1,
+    seed = 807,
+    refresh = 0,
+    include_flow_adj_draws = TRUE
+  ))
+
+  # Independent reference: posterior draws of the intercept plus the offset of each row.
+  intercept <- as.matrix(attr(res, "model"))[, "b_Intercept"]
+  expect_equal(attr(res, "backend"), "brms")
+  expect_equal(nrow(res), 36L)
+  expect_equal(
+    attr(res, "flow_adj_draws"), exp(outer(intercept, res$log_distance, "+")),
+    ignore_attr = TRUE
+  )
+})

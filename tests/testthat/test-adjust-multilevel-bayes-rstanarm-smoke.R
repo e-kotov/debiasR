@@ -31,6 +31,74 @@ test_that("rstanarm counterfactual sets only bias variables to zero", {
   expect_equal(attr(res, "flow_adj_draws"), exp(draws %*% t(x)), ignore_attr = TRUE)
 })
 
+test_that("rstanarm predictions keep user offsets", {
+  skip_if_not_installed("rstanarm")
+
+  # Unobserved pairs in the middle of the table, so the prediction rows are not the fitted
+  # rows.
+  toy <- make_multilevel_scenario_toy(sources = c("src1", "src2"), periods = c("t1", "t2"))
+  unobserved <- c(2, 6, 14, 20, 27, 31)
+  toy$mpd_od$mpd_observed[unobserved] <- FALSE
+  toy$mpd_od$mpd_zero_filled[unobserved] <- TRUE
+  toy$mpd_od$mpd_row_status[unobserved] <- "zero_filled"
+  toy$mpd_od$flow[unobserved] <- 0L
+  fit <- function(...) {
+    suppressWarnings(adjust_multilevel_bayes(
+      mpd_od_df = toy$mpd_od,
+      coverage_df = toy$coverage,
+      covariates_df = toy$covariates,
+      distance_df = toy$distance,
+      model_engine = "bayesian",
+      model_family = "poisson",
+      backend = "rstanarm",
+      random_intercept = "none",
+      prediction_scope = "complete_grid",
+      iter = 30,
+      chains = 1,
+      seed = 806,
+      refresh = 0,
+      include_flow_adj_draws = TRUE,
+      ...
+    ))
+  }
+  # Independent reference: posterior draws of the intercept plus the offset of each row.
+  intercept_plus <- function(res, offset) {
+    exp(outer(as.matrix(attr(res, "model"))[, "(Intercept)"], offset, "+"))
+  }
+
+  for (mobility_formula in list(~ offset(log_distance), ~ offset(log_distance) + (1 | origin))) {
+    res <- fit(
+      target_scale = "mpd_counterfactual",
+      mobility_formula = mobility_formula,
+      bias_formula = ~ bias_e_origin
+    )
+    expect_equal(nrow(res), 36L)
+    expect_equal(nrow(attr(res, "model")$data), 30L)
+    expect_equal(
+      attr(res, "flow_adj_draws"), intercept_plus(res, res$log_distance),
+      ignore_attr = TRUE
+    )
+  }
+
+  res <- fit(
+    target_scale = "true_flow",
+    observation_model = "coverage_offset",
+    flow_adj_summary = "median",
+    mobility_formula = ~ offset(log_distance),
+    bias_formula = ~ 0
+  )
+  expect_equal(
+    attr(res, "flow_adj_draws"), intercept_plus(res, res$log_distance),
+    ignore_attr = TRUE
+  )
+  expect_equal(
+    res$flow_mpd_pred,
+    apply(
+      intercept_plus(res, res$log_distance + res$log_observation_probability), 2, stats::median
+    )
+  )
+})
+
 test_that("rstanarm Bayesian coverage-offset smoke fits repeated source/time data", {
   skip_if_not_installed("rstanarm")
 

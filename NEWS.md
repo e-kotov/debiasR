@@ -20,6 +20,21 @@
   `bias_formula`, and an `offset()` term in `formula` that uses
   `bias_e_origin`. Precompute transformed bias
   terms as numeric columns that are zero when there is no bias.
+- Fixed adjusted flows from the rstanarm backend for models with a user
+  `offset()` term in `formula` or `mobility_formula`. The offset was left out
+  of the prediction, or taken from the wrong rows when the prediction rows
+  were not the fitted rows; with `observation_model = "coverage_offset"` only
+  the coverage offset was kept.
+- `bias_formula` now accepts a text or factor variable that modifies a numeric
+  bias variable in `target_scale = "mpd_counterfactual"` mode, for example
+  `~ bias_e_origin + bias_e_origin:mpd_source`. A text or factor variable on
+  its own is still an error.
+- Formulas that the fitting engine would not honour are now errors before
+  fitting: random-effect terms in a covariance-structure wrapper such as
+  `diag(1 + log_distance | origin)` with the Bayesian engines (rstanarm fitted
+  an unstructured covariance instead), `offset()` terms whose value for one
+  row depends on the other rows, such as `offset(scale(x))`, and `offset()`
+  terms with `observation_model = "latent_two_level"`.
 
 # debiasR 0.0.0.9006
 

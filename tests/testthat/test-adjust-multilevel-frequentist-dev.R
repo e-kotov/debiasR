@@ -464,6 +464,40 @@ fit_toy_counterfactual <- function(toy, ...) {
   ))
 }
 
+test_that("split bias formula keeps text categories that modify a numeric bias variable", {
+  toy <- make_multilevel_scenario_toy(sources = c("src1", "src2"))
+
+  # Setting the numeric bias variable to zero removes the term. A text category on its own
+  # is still an error.
+  fit <- function(mobility_formula, bias_formula) {
+    suppressWarnings(adjust_multilevel_bayes(
+      mpd_od_df = toy$mpd_od,
+      coverage_df = toy$coverage,
+      covariates_df = toy$covariates,
+      distance_df = toy$distance,
+      model_engine = "frequentist",
+      scenario = "s3",
+      random_intercept = "none",
+      target_scale = "mpd_counterfactual",
+      mobility_formula = mobility_formula,
+      bias_formula = bias_formula
+    ))
+  }
+  res <- fit(~ log_distance, ~ bias_e_origin + bias_e_origin:mpd_source)
+  expect_equal(res$flow_adj, glm_counterfactual(
+    res, flow ~ log_distance + bias_e_origin + bias_e_origin:mpd_source, ~ log_distance
+  ))
+  res <- fit(~ log_distance + mpd_source, ~ bias_e_origin:mpd_source)
+  expect_equal(res$flow_adj, glm_counterfactual(
+    res, flow ~ log_distance + mpd_source + bias_e_origin:mpd_source,
+    ~ log_distance + mpd_source
+  ))
+  expect_error(
+    fit(~ log_distance, ~ bias_e_origin * mpd_source),
+    "must be numeric, integer, or logical"
+  )
+})
+
 test_that("counterfactual sets only bias variables to zero, keeping mobility terms", {
   toy <- make_multilevel_scenario_toy()
 
@@ -596,6 +630,153 @@ test_that("counterfactual sets only bias variables to zero, keeping mobility ter
   expect_equal(res$flow_adj, glm_counterfactual(
     res, flow ~ log_distance + factor(exposed), ~ log_distance
   ))
+})
+
+test_that("counterfactual treats lme4 covariance wrappers as random-effect terms", {
+  fixed <- debiasR:::.multilevel_fixed_effect_formula(
+    flow ~ x + diag(1 + x | g) + cs(0 + x | g, hom = TRUE) + (1 | h) + (0 + x || h) + offset(z)
+  )
+  expect_equal(attr(stats::terms(fixed), "term.labels"), "x")
+  expect_equal(all.vars(fixed), c("x", "z"))
+
+  testthat::skip_if_not_installed("lme4", minimum_version = "2.0-1")
+  toy <- make_multilevel_scenario_toy(sources = c("src1", "src2"), periods = c("t1", "t2"))
+  fit <- function(...) {
+    suppressWarnings(adjust_multilevel_bayes(
+      mpd_od_df = toy$mpd_od,
+      coverage_df = toy$coverage,
+      covariates_df = toy$covariates,
+      distance_df = toy$distance,
+      model_engine = "frequentist",
+      random_intercept = "none",
+      target_scale = "mpd_counterfactual",
+      ...
+    ))
+  }
+  # Reference: the fitted fixed effects of the mobility terms, without the bias terms and
+  # the random effects.
+  expect_mobility_flow <- function(res, bias_terms) {
+    b <- lme4::fixef(attr(res, "model"))
+    expect_setequal(names(b), c("(Intercept)", "log_distance", bias_terms))
+    expect_equal(
+      res$flow_adj,
+      as.numeric(exp(b[["(Intercept)"]] + b[["log_distance"]] * res$log_distance))
+    )
+  }
+
+  for (random in c(
+    "diag(1 + log_distance | origin)",
+    "diag(1 + log_distance | origin, hom = TRUE)",
+    "diag(1 + bias_e_origin | destination)",
+    "cs(1 + bias_e_origin | destination)",
+    "us(1 + bias_e_origin | destination)",
+    "ar1(0 + mpd_time | origin)"
+  )) {
+    res <- fit(
+      mobility_formula = stats::reformulate(c("log_distance", random)),
+      bias_formula = ~ bias_e_origin + bias_e_origin:log_distance
+    )
+    expect_mobility_flow(res, c("bias_e_origin", "log_distance:bias_e_origin"))
+  }
+  res <- fit(
+    mobility_formula = ~ log_distance,
+    bias_formula = ~ bias_e_origin + diag(1 + bias_e_origin | destination)
+  )
+  expect_mobility_flow(res, "bias_e_origin")
+  res <- fit(
+    formula = flow ~ log_distance + bias_e_origin + cs(1 + bias_e_origin | destination)
+  )
+  expect_mobility_flow(res, "bias_e_origin")
+
+  # A wrapped random effect does not hide a bias term that zeroing cannot remove.
+  expect_error(
+    fit(
+      mobility_formula = ~ log_distance + diag(1 + log_distance | origin),
+      bias_formula = ~ poly(bias_e_origin, 2)
+    ),
+    "does not remove these bias term"
+  )
+
+  # The fitting rows follow the expressions inside a wrapper too: log(eligible) drops the
+  # only row with level -1, so 0 is the reference level and zeroing removes the bias term.
+  level_toy <- make_multilevel_scenario_toy()
+  level_toy$mpd_od$eligible <- c(-1, 1, 1, 4, 4, 4, 9, 9, 9)
+  level_toy$mpd_od$exposed <- c(-1, 0, 1, 1, 0, 1, 0, 1, 0)
+  res <- fit_toy_counterfactual(
+    level_toy,
+    formula = flow ~ log_distance + diag(0 + log(eligible) | origin) +
+      factor(sign(bias_e_origin) * exposed)
+  )
+  b <- lme4::fixef(attr(res, "model"))
+  expect_equal(res$flow_adj, as.numeric(exp(b[[1]] + b[["log_distance"]] * res$log_distance)))
+})
+
+test_that("formulas the fitting engine would not honour are errors before fitting", {
+  toy <- make_multilevel_scenario_toy(sources = c("src1", "src2"), periods = c("t1", "t2"))
+  fit <- function(...) {
+    suppressWarnings(adjust_multilevel_bayes(
+      mpd_od_df = toy$mpd_od,
+      coverage_df = toy$coverage,
+      covariates_df = toy$covariates,
+      distance_df = toy$distance,
+      random_intercept = "none",
+      ...
+    ))
+  }
+
+  # rstanarm fits an unstructured covariance for `diag(x | g)` and brms cannot parse it.
+  wrapper <- "Covariance-structure wrappers"
+  for (backend in c("rstanarm", "brms")) {
+    expect_error(
+      fit(
+        model_engine = "bayesian",
+        backend = backend,
+        mobility_formula = ~ log_distance + diag(1 + log_distance | origin),
+        bias_formula = ~ bias_e_origin
+      ),
+      wrapper
+    )
+  }
+  expect_error(
+    debiasR:::.validate_multilevel_covariance_wrappers(
+      flow ~ x + cs(1 + x | g, hom = TRUE),
+      supported = FALSE
+    ),
+    wrapper
+  )
+  expect_true(debiasR:::.validate_multilevel_covariance_wrappers(
+    flow ~ x + (1 | g) + (0 + x || g) + offset(z),
+    supported = FALSE
+  ))
+
+  # Prediction evaluates offsets again on the prediction rows.
+  rowwise <- "does not depend on the other"
+  for (engine in c("frequentist", "bayesian")) {
+    expect_error(
+      fit(
+        model_engine = engine,
+        mobility_formula = ~ offset(scale(log_distance)),
+        bias_formula = ~ bias_e_origin
+      ),
+      rowwise
+    )
+  }
+  expect_true(debiasR:::.validate_multilevel_offsets(
+    flow ~ x + offset(log(z)) + offset(z / 2) + (1 | g),
+    data.frame(x = 1:6, z = c(2, 9, 4, 7, 1, 3))
+  ))
+
+  # The latent backend builds its designs without offsets.
+  expect_error(
+    fit(
+      model_engine = "bayesian",
+      observation_model = "latent_two_level",
+      target_scale = "true_flow",
+      mobility_formula = ~ offset(log_distance),
+      bias_formula = ~ bias_e_origin
+    ),
+    "not supported by `observation_model = 'latent_two_level'`"
+  )
 })
 
 test_that("counterfactual stops when zeroing bias variables cannot remove the bias terms", {
