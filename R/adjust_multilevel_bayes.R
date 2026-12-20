@@ -2185,6 +2185,21 @@ adjust_multilevel_bayes <- function(mpd_od_df,
                                                     bias_terms) {
   if (identical(formula_info$interface, "split")) {
     bias_labels <- .split_bias_term_labels(formula_info)
+    # The two formulas are joined as text, so `-` in `bias_formula` can remove mobility terms.
+    lost <- setdiff(
+      .formula_term_keys(stats::terms(
+        .multilevel_fixed_effect_formula(formula_info$mobility_formula)
+      )),
+      .formula_term_keys(stats::terms(.multilevel_fixed_effect_formula(formula)))
+    )
+    if (length(lost) > 0L) {
+      stop(
+        "`bias_formula` removes `mobility_formula` term(s) from the fitted model: ",
+        paste(lost, collapse = ", "),
+        ". Write `bias_formula` without `-`, for example ",
+        "`~ bias_e_origin + bias_e_origin:log_distance`."
+      )
+    }
     zero_variables <- setdiff(
       all.vars(.multilevel_fixed_effect_formula(formula_info$bias_formula)),
       all.vars(.multilevel_fixed_effect_formula(formula_info$mobility_formula))
@@ -2324,6 +2339,7 @@ adjust_multilevel_bayes <- function(mpd_od_df,
     env = environment(formula)
   )
   bias_keys <- .formula_term_keys(stats::terms(bias_formula))
+  fit_df <- fit_df[.multilevel_fit_rows(formula, fit_df), , drop = FALSE]
   fit_frame <- tryCatch(
     stats::model.frame(
       .multilevel_fixed_effect_formula(formula),
@@ -2348,13 +2364,15 @@ adjust_multilevel_bayes <- function(mpd_od_df,
   }
   tryCatch(
     {
+      # Prediction rebuilds factors from their levels, so reuse the fitted contrasts.
+      contrasts <- attr(stats::model.matrix(fterms, fit_frame), "contrasts")
       zeroed <- stats::model.frame(
         fterms,
         .counterfactual_multilevel_bias_data(prediction_df, zero_variables),
         na.action = stats::na.pass,
         xlev = stats::.getXlevels(fterms, fit_frame)
       )
-      x <- stats::model.matrix(fterms, zeroed)
+      x <- stats::model.matrix(fterms, zeroed, contrasts.arg = contrasts)
       bias_cols <- attr(x, "assign") %in% which(term_keys %in% bias_keys)
       offset <- stats::model.offset(zeroed)
       predictable <- rowSums(!is.finite(x[, !bias_cols, drop = FALSE])) == 0L &
@@ -2364,6 +2382,25 @@ adjust_multilevel_bayes <- function(mpd_od_df,
     },
     error = function(e) FALSE
   )
+}
+
+# Rows of `fit_df` that the fitter keeps: those where every fixed-effect, offset and
+# random-effect expression of `formula` is defined. All rows when the expressions cannot be
+# evaluated outside their engine.
+.multilevel_fit_rows <- function(formula, fit_df) {
+  random <- unlist(lapply(.formula_random_effect_calls(formula), function(call) {
+    vapply(as.list(call)[-1L], function(e) paste(deparse(e), collapse = " "), character(1))
+  }))
+  fixed <- .multilevel_fixed_effect_formula(formula)
+  rows_formula <- stats::reformulate(
+    c(paste(deparse(fixed[[2]]), collapse = " "), random),
+    env = environment(formula)
+  )
+  frame <- tryCatch(stats::model.frame(rows_formula, fit_df), error = function(e) NULL)
+  if (is.null(frame)) {
+    return(rep(TRUE, nrow(fit_df)))
+  }
+  rownames(fit_df) %in% rownames(frame)
 }
 
 .counterfactual_multilevel_bias_data <- function(data, bias_terms = "bias_e_origin") {

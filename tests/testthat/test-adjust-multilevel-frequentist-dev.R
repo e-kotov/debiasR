@@ -530,6 +530,15 @@ test_that("counterfactual sets only bias variables to zero, keeping mobility ter
   ))
   expect_equal(res$flow_adj[-1], as.numeric(exp(b[[1]] + b[[2]] * log(data$eligible[-1]))))
 
+  # The fitting rows also follow random-effect expressions.
+  res <- fit_toy_counterfactual(
+    level_toy,
+    mobility_formula = ~ log_distance + (0 + log(eligible) | origin),
+    bias_formula = ~ factor(exposed, levels = c(-1, 0, 1))
+  )
+  b <- lme4::fixef(attr(res, "model"))
+  expect_equal(res$flow_adj, as.numeric(exp(b[[1]] + b[["log_distance"]] * res$log_distance)))
+
   # Logical bias variables keep the fitted contrast coding: with one baseline per origin
   # and no intercept, `exposed = FALSE` is still the reference.
   exposed_toy <- toy
@@ -599,6 +608,17 @@ test_that("counterfactual stops when zeroing bias variables cannot remove the bi
     ),
     not_removed
   )
+  # Prediction keeps the fitted sum contrast, so zero is not the reference level.
+  contrast_toy <- toy
+  contrast_toy$mpd_od$exposed <- rep(0:1, length.out = 9)
+  expect_error(
+    fit_toy_counterfactual(
+      contrast_toy,
+      mobility_formula = ~ log_distance,
+      bias_formula = ~ C(factor(exposed, levels = 0:1), "contr.sum")
+    ),
+    not_removed
+  )
   expect_error(
     fit_toy_counterfactual(
       toy,
@@ -606,6 +626,14 @@ test_that("counterfactual stops when zeroing bias variables cannot remove the bi
       bias_formula = ~ bias_e_origin + rural_pct_o
     ),
     "also in `mobility_formula`"
+  )
+  expect_error(
+    fit_toy_counterfactual(
+      toy,
+      mobility_formula = ~ log_distance,
+      bias_formula = ~ bias_e_origin * log_distance - log_distance
+    ),
+    "removes `mobility_formula` term"
   )
   for (bias_formula in list(
     ~ offset(rep(log(2), 9)),
