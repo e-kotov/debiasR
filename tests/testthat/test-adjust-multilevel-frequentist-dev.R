@@ -512,16 +512,35 @@ test_that("counterfactual sets only bias variables to zero, keeping mobility ter
     res, flow ~ log_distance + bias_e_origin, ~ log_distance
   ))
 
-  # Factor levels follow the fitting rows: the unused level -1 is dropped, so 0 is the reference.
+  # Factor levels follow the rows the fit uses: log(eligible) drops the only row with level
+  # -1, so 0 is the reference level and zeroing removes the bias term.
   level_toy <- toy
-  level_toy$mpd_od$exposed <- rep(c(0, 1, 1), 3)
+  level_toy$mpd_od$eligible <- c(-1, 1, 1, 4, 4, 4, 9, 9, 9)
+  level_toy$mpd_od$exposed <- c(-1, 0, 1, 1, 0, 1, 0, 1, 0)
   res <- fit_toy_counterfactual(
     level_toy,
-    mobility_formula = ~ log_distance,
+    mobility_formula = ~ log(eligible),
     bias_formula = ~ factor(exposed, levels = c(-1, 0, 1))
   )
+  data <- attr(res, "model")$data
+  b <- stats::coef(stats::glm(
+    flow ~ log(eligible) + factor(exposed, levels = c(-1, 0, 1)),
+    family = stats::poisson(),
+    data = data[-1, ]
+  ))
+  expect_equal(res$flow_adj[-1], as.numeric(exp(b[[1]] + b[[2]] * log(data$eligible[-1]))))
+
+  # Logical bias variables keep the fitted contrast coding: with one baseline per origin
+  # and no intercept, `exposed = FALSE` is still the reference.
+  exposed_toy <- toy
+  exposed_toy$mpd_od$exposed <- c(FALSE, TRUE, FALSE, FALSE, TRUE, TRUE, TRUE, FALSE, TRUE)
+  res <- fit_toy_counterfactual(
+    exposed_toy,
+    mobility_formula = ~ 0 + origin + log_distance,
+    bias_formula = ~ exposed
+  )
   expect_equal(res$flow_adj, glm_counterfactual(
-    res, flow ~ log_distance + factor(exposed, levels = c(-1, 0, 1)), ~ log_distance
+    res, flow ~ 0 + origin + log_distance + exposed, ~ 0 + origin + log_distance
   ))
 
   # A bias factor level seen only in the prediction grid does not matter once it is zeroed.

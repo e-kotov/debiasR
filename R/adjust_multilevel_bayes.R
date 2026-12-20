@@ -2305,10 +2305,11 @@ adjust_multilevel_bayes <- function(mpd_od_df,
 }
 
 # TRUE when setting `zero_variables` to zero in `prediction_df` turns every design column of
-# the bias terms into a finite zero, on the rows whose other bias-term inputs are observed.
-# The bias terms are built as in the fitted model: with its intercept, and with `predvars`
-# and factor levels from the fitting rows. The other terms and offsets do not use these
-# variables, so they are unchanged.
+# the bias terms into a finite zero on the rows the other terms can predict. The design is the
+# fixed-effect design of `formula`, with the contrasts, `predvars` and factor levels that the
+# fitting rows give it. When that design cannot be evaluated outside its engine (for example
+# a brms `s()` smooth), the bias terms are checked on their own instead. The other terms and
+# offsets do not use these variables, so they are unchanged.
 .multilevel_bias_zeroing_is_exact <- function(bias_labels,
                                               formula,
                                               fit_df,
@@ -2317,35 +2318,49 @@ adjust_multilevel_bayes <- function(mpd_od_df,
   if (length(zero_variables) == 0L) {
     return(FALSE)
   }
-  complete_rows <- function(data, vars) {
-    vars <- intersect(vars, names(data))
-    if (length(vars) == 0L) {
-      return(rep(TRUE, nrow(data)))
-    }
-    stats::complete.cases(data[, vars, drop = FALSE])
-  }
   bias_formula <- stats::reformulate(
     bias_labels,
     intercept = attr(stats::terms(formula), "intercept") == 1L,
     env = environment(formula)
   )
+  bias_keys <- .formula_term_keys(stats::terms(bias_formula))
+  fit_frame <- tryCatch(
+    stats::model.frame(
+      .multilevel_fixed_effect_formula(formula),
+      fit_df,
+      drop.unused.levels = TRUE
+    ),
+    error = function(e) NULL
+  )
+  if (is.null(fit_frame)) {
+    fit_frame <- tryCatch(
+      stats::model.frame(bias_formula, fit_df, drop.unused.levels = TRUE),
+      error = function(e) NULL
+    )
+  }
+  if (is.null(fit_frame)) {
+    return(FALSE)
+  }
+  fterms <- stats::terms(fit_frame)
+  term_keys <- .formula_term_keys(fterms)
+  if (!all(bias_keys %in% term_keys)) {
+    return(FALSE)
+  }
   tryCatch(
     {
-      fit_frame <- stats::model.frame(
-        bias_formula,
-        fit_df[complete_rows(fit_df, all.vars(formula)), , drop = FALSE],
-        drop.unused.levels = TRUE
-      )
-      fterms <- stats::terms(fit_frame)
-      x <- stats::model.matrix(fterms, stats::model.frame(
+      zeroed <- stats::model.frame(
         fterms,
         .counterfactual_multilevel_bias_data(prediction_df, zero_variables),
         na.action = stats::na.pass,
         xlev = stats::.getXlevels(fterms, fit_frame)
-      ))
-      x <- x[complete_rows(prediction_df, setdiff(all.vars(bias_formula), zero_variables)),
-             attr(x, "assign") > 0L, drop = FALSE]
-      all(is.finite(x) & x == 0)
+      )
+      x <- stats::model.matrix(fterms, zeroed)
+      bias_cols <- attr(x, "assign") %in% which(term_keys %in% bias_keys)
+      offset <- stats::model.offset(zeroed)
+      predictable <- rowSums(!is.finite(x[, !bias_cols, drop = FALSE])) == 0L &
+        (if (is.null(offset)) TRUE else is.finite(offset))
+      bias_x <- x[predictable, bias_cols, drop = FALSE]
+      all(is.finite(bias_x) & bias_x == 0)
     },
     error = function(e) FALSE
   )
