@@ -132,8 +132,8 @@ removes the terms of this formula, not the variables they use:
 \code{bias_e_origin} to zero and keeps the \code{log_distance} term of
 \code{mobility_formula}. In \code{target_scale = "mpd_counterfactual"}
 mode, a term that is also in \code{mobility_formula}, \code{offset()}
-terms, and \code{-} or \code{0 +} that remove a \code{mobility_formula}
-term or the intercept are errors.}
+terms, and terms such as \code{-}, \code{0 +} or \code{1 +} that remove a
+\code{mobility_formula} term or change its intercept are errors.}
 
 \item{model_family}{Count family: \code{"poisson"}, \code{"negbin"},
 \code{"zip"}, or \code{"zinb"}.}

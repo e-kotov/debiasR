@@ -101,8 +101,8 @@
 #'   \code{bias_e_origin} to zero and keeps the \code{log_distance} term of
 #'   \code{mobility_formula}. In \code{target_scale = "mpd_counterfactual"}
 #'   mode, a term that is also in \code{mobility_formula}, \code{offset()}
-#'   terms, and \code{-} or \code{0 +} that remove a \code{mobility_formula}
-#'   term or the intercept are errors.
+#'   terms, and terms such as \code{-}, \code{0 +} or \code{1 +} that remove a
+#'   \code{mobility_formula} term or change its intercept are errors.
 #' @param model_family Count family: \code{"poisson"}, \code{"negbin"},
 #'   \code{"zip"}, or \code{"zinb"}.
 #' @param model_engine Fitting engine. \code{"bayesian"} uses the Bayesian
@@ -2187,8 +2187,8 @@ adjust_multilevel_bayes <- function(mpd_od_df,
                                                     bias_terms) {
   if (identical(formula_info$interface, "split")) {
     bias_labels <- .split_bias_term_labels(formula_info)
-    # The two formulas are joined as text, so `-` or `0 +` in `bias_formula` can remove
-    # mobility terms or the intercept.
+    # The two formulas are joined as text, so `bias_formula` can remove mobility terms, or add
+    # or remove the intercept.
     mobility_terms <- stats::terms(formula_info$mobility_formula)
     fit_terms <- stats::terms(formula)
     lost <- setdiff(
@@ -2197,14 +2197,14 @@ adjust_multilevel_bayes <- function(mpd_od_df,
       )),
       .formula_term_keys(stats::terms(.multilevel_fixed_effect_formula(formula)))
     )
-    if (attr(mobility_terms, "intercept") == 1L && attr(fit_terms, "intercept") == 0L) {
+    if (attr(mobility_terms, "intercept") != attr(fit_terms, "intercept")) {
       lost <- c("(Intercept)", lost)
     }
     if (length(lost) > 0L) {
       stop(
-        "`bias_formula` removes `mobility_formula` term(s) from the fitted model: ",
+        "`bias_formula` changes `mobility_formula` term(s) in the fitted model: ",
         paste(lost, collapse = ", "),
-        ". Write `bias_formula` without `-` or `0 +`, for example ",
+        ". Write `bias_formula` without `-`, `0 +` or `1 +`, for example ",
         "`~ bias_e_origin + bias_e_origin:log_distance`."
       )
     }
@@ -2409,9 +2409,9 @@ adjust_multilevel_bayes <- function(mpd_od_df,
   )
 }
 
-# Rows of `fit_df` that the fitter keeps: those where every fixed-effect, offset and
-# random-effect expression of `formula` is defined. All rows when the expressions cannot be
-# evaluated outside their engine.
+# Rows of `fit_df` that the fitter keeps: those where the response and every fixed-effect,
+# offset and random-effect expression of `formula` are defined. All rows when the
+# expressions cannot be evaluated outside their engine.
 .multilevel_fit_rows <- function(formula, fit_df) {
   random <- unlist(lapply(.formula_random_effect_calls(formula), function(call) {
     vapply(as.list(call)[-1L], function(e) paste(deparse(e), collapse = " "), character(1))
@@ -2419,6 +2419,7 @@ adjust_multilevel_bayes <- function(mpd_od_df,
   fixed <- .multilevel_fixed_effect_formula(formula)
   rows_formula <- stats::reformulate(
     c(paste(deparse(fixed[[2]]), collapse = " "), random),
+    response = if (length(formula) == 3L) formula[[2]] else NULL,
     env = environment(formula)
   )
   frame <- tryCatch(stats::model.frame(rows_formula, fit_df), error = function(e) NULL)

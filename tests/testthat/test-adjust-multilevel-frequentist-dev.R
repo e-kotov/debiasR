@@ -556,6 +556,20 @@ test_that("counterfactual sets only bias variables to zero, keeping mobility ter
   )))
   expect_equal(res$flow_adj[-1], as.numeric(exp(b[[1]] + b[[2]] * log(data$eligible[-1]))))
 
+  # The fitting rows also follow the response: the only row with level -1 has an NA response.
+  response_toy <- toy
+  response_toy$mpd_od$flow <- c(0L, 14L, 9L, 16L, 6L, 18L, 8L, 19L, 7L)
+  response_toy$mpd_od$exposed <- c(-1, 0, 1, 1, 0, 1, 0, 1, 0)
+  formula <- ifelse(flow == 0, NA_real_, flow) ~ log_distance + factor(exposed)
+  res <- fit_toy_counterfactual(
+    response_toy,
+    formula = ifelse(flow == 0, NA_real_, flow) ~ log_distance +
+      factor(sign(bias_e_origin) * exposed)
+  )
+  data <- attr(res, "model")$data
+  b <- stats::coef(stats::glm(formula, family = stats::poisson(), data = data))
+  expect_equal(res$flow_adj, as.numeric(exp(b[[1]] + b[[2]] * data$log_distance)))
+
   # Logical bias variables keep the fitted contrast coding: with one baseline per origin
   # and no intercept, `exposed = FALSE` is still the reference.
   exposed_toy <- toy
@@ -654,9 +668,20 @@ test_that("counterfactual stops when zeroing bias variables cannot remove the bi
         mobility_formula = ~ log_distance,
         bias_formula = bias_formula
       ),
-      "removes `mobility_formula` term"
+      "changes `mobility_formula` term"
     )
   }
+  # An intercept that only `bias_formula` adds belongs to the bias part.
+  baseline_toy <- toy
+  baseline_toy$mpd_od$baseline <- seq(10, 26, 2)
+  expect_error(
+    fit_toy_counterfactual(
+      baseline_toy,
+      mobility_formula = ~ 0 + offset(log(baseline)),
+      bias_formula = ~ 1
+    ),
+    "changes `mobility_formula` term"
+  )
   # Centred on all fitting rows, zero is no longer the centre of `scale(exposed)`.
   scale_toy <- toy
   scale_toy$mpd_od$eligible <- c(-1, 1, 1, 4, 4, 4, 9, 9, 9)

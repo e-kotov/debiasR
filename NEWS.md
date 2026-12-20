@@ -14,8 +14,9 @@
   `poly(bias_e_origin, 2)`, `log(bias_e_origin)` or `I(1 - coverage_rate_o)`,
   are now an error in this mode instead of silently wrong adjusted flows.
   The same applies to a `bias_formula` term that is also in
-  `mobility_formula`, a `bias_formula` whose `-` or `0 +` removes a
-  `mobility_formula` term or the intercept, an `offset()` term in
+  `mobility_formula`, a `bias_formula` that removes a `mobility_formula` term
+  or adds or removes the intercept (for example with `-` or `0 +`), an
+  `offset()` term in
   `bias_formula`, and an `offset()` term in `formula` that uses
   `bias_e_origin`. Precompute transformed bias
   terms as numeric columns that are zero when there is no bias.
